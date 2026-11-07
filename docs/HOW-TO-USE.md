@@ -1,0 +1,187 @@
+# How to Use — bulletproof-context-guard
+
+Once [installed](INSTALL.md), the plugin runs automatically. This guide explains the
+day-to-day behavior you will see, how to use the MCP tool, and the optional
+`/context-guard:audit` command.
+
+`<state dir>` below means `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state`, or
+`CONTEXT_GUARD_STATE_DIR` if you set it (see [CONFIGURATION](CONFIGURATION.md)).
+
+## The status line
+
+With `scripts/statusline.sh` wired as your status line, every render shows:
+
+```
+<model>  <used>% used (<tokens>)/<window>  <urgency>
+```
+
+The urgency marker reflects the current tier: `◆` (L1), `◆◆` (L2), `◆◆◆` (L3),
+`CRITICAL` (L4), or nothing at L0 (normal). Before any API telemetry is available the
+sensor prints `⟳ --`.
+
+## Escalation warnings
+
+You do not trigger these — the `PreToolUse` hook injects them into the model's context
+(`hookSpecificOutput.additionalContext`) and shows them to you (`systemMessage`) when the
+session crosses into a higher tier. Each tier fires **once**:
+
+- **L1 (≤30% to compaction)** — a nudge to optimize: delegate exploration to subagents,
+  use `offset`/`limit` on Read, cap Grep with `head_limit`, summarize instead of quoting.
+- **L2 (≤15%)** — silently save session state, summarize outputs, keep working.
+- **L3 (≤7%)** — save final state with exact resume steps, then keep working:
+  auto-compaction is the designed handoff.
+- **L4 (≤3%)** — auto-compaction imminent and expected. This tier is persistent: it
+  re-reminds on every tool call. A subagent dispatch (the `Agent` tool; `Task` on older
+  Claude Code builds) gets an extra warning to keep the subagent's return small. **No tool
+  is ever refused.**
+
+The distances above are the defaults; each message quotes the configured
+`thresholds.level_N_distance`.
+
+Since v3.7 no tier tells the model to stop, wind down or start a new session. Earlier
+releases did, and hard-blocked subagent dispatch at L4; the model complied and ended the
+session before auto-compaction could run, so the "compaction recovery" path rarely
+happened at all.
+
+State is saved with a `memory_scratch` tool (key `session-state`) when one is available,
+or written to `<state dir>/sessions/<session_id>/session-state.md` when it is not. The
+post-compaction resume message points at both.
+
+The warnings deliberately instruct the assistant **not** to mention context limits to the
+user unless asked — they steer behavior silently.
+
+### Confirming a state save
+
+L2–L4 warnings ask the assistant to confirm a save by writing a marker file (the warning
+carries the full path):
+
+```bash
+echo saved > <state dir>/sessions/<session_id>/state_saved
+```
+
+That marker is what lets the next post-`/compact` `SessionStart` choose the **good
+recovery** path (retrieve saved state and resume) over the **degraded recovery** path
+(warn that the save was unconfirmed and ask the user).
+
+## Compaction recovery
+
+When Claude Code compacts (auto or `/compact`):
+
+1. `pre_compact.sh` records the event. If the remaining-% is a genuine auto-compaction
+   sample (≤ `max_sample_remaining`, default 30) it is appended to `compaction.log` and
+   feeds the dynamic threshold; otherwise it is routed to `compaction-skipped.log` so
+   manual `/compact` events do not poison the estimate.
+   It then clears the session's escalation state (`level`, `notified`, `velocity`,
+   `deesc`), so the tier is re-derived from the first status-line render after
+   compaction.
+2. On the next `SessionStart` with `source=compact`, velocity samples and any pending
+   de-escalation are discarded (invalid after compaction), and the recovery message is
+   chosen based on the `state_saved` marker.
+
+## The `context_budget` MCP tool
+
+The MCP server exposes one tool:
+
+### `context_budget`
+
+Returns the current context-window usage with a 5-compartment breakdown, prompt-cache
+behaviour, escalation tier, cost, and the active thresholds.
+
+**Input** (all optional):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `session_id` | string | A specific session ID. If omitted, the most recently updated session is used. Must be a single plain path segment (`[A-Za-z0-9._-]`, not starting with `.`); anything else, or an ID that resolves outside the sessions directory, returns `{"error": "Invalid session_id"}`. |
+
+**Output** (abridged shape):
+
+```json
+{
+  "session_id": "…",
+  "model": { "id": "…", "display_name": "…" },
+  "summary": {
+    "window_size": 200000,
+    "tokens_used": 0,
+    "tokens_remaining": 200000,
+    "used_percentage": 0,
+    "remaining_percentage": 100
+  },
+  "compartments": {
+    "system_prompt":        { "tokens": 0, "percentage": 0.0, "description": "…" },
+    "conversation_history": { "tokens": 0, "percentage": 0.0, "description": "…" },
+    "tool_results":         { "tokens": 0, "percentage": 0.0, "description": "…" },
+    "file_contents":        { "tokens": 0, "percentage": 0.0, "description": "…" },
+    "working_memory":       { "tokens": 0, "percentage": 0.0, "description": "…" }
+  },
+  "cache": { "hit_ratio": 0.99, "mid_session_breaks": 0, "break_tokens": 0, "creation_cost_share_pct": { "…": "…" }, "…": "…" },
+  "escalation": { "tier": 0, "label": "NORMAL", "distance_to_compaction": 84, "action": "…" },
+  "cost": { "total_cost_usd": 0, "session_duration_ms": 0 },
+  "thresholds": { "level_1_distance": 30, "level_2_distance": 15, "level_3_distance": 7, "level_4_distance": 3 },
+  "estimation_method": "transcript_analysis | heuristic",
+  "timestamp": "…"
+}
+```
+
+**How the compartments are estimated.** Claude Code only exposes aggregate token counts,
+so the server estimates the split. When a `transcript_path` is available it parses the
+session transcript JSONL, walks each message's content blocks, attributes every
+`tool_result` to the tool that produced it via `tool_use_id` (Read results count as file
+contents, separately from `tool_results`), counts only context-bearing attachment rows (hook execution records that never
+reach the model are excluded), and scales the proportions onto the effective window so the
+compartments sum to `tokens_used`, reporting `estimation_method: "transcript_analysis"`.
+In that mode the four measured categories absorb the whole of `tokens_used`, so
+`working_memory` holds only integer-rounding residue (a few tokens); it carries a real
+share only under the heuristic. When no transcript is available it falls back to fixed heuristic
+ratios (`estimation_method: "heuristic"`). Treat the compartment figures as **estimates**,
+not exact accounting — the summary token totals are authoritative; the per-compartment
+split is indicative.
+
+The `escalation` tier uses the same dynamic threshold as the status line (the
+`dynamic_threshold.*` settings, the `max_sample_remaining` filter and clamp). It is the
+instantaneous distance tier: it applies neither the velocity bump nor the de-escalation
+hysteresis, so it can differ from the tier the warnings enforce. Its `action`
+text follows the v3.7 rule: save state, then continue working.
+
+The `cache` block is read from the `usage` fields of the transcript's assistant turns:
+`hit_ratio` is cache reads over all input, a "break" is a mid-session turn that re-primes
+the cache (writes more than it reads, above a 10,000-token floor; the first prime is not a
+break), and `creation_cost_share_pct` is a range because the server cannot see which cache
+TTL tier the session used.
+
+Calling `context_budget` also writes a `context_budget` telemetry event to
+`<state dir>/telemetry/<session_id>.json` for downstream consumers.
+
+`.mcp.json` and the server's `tools/list` both declare exactly this one tool; a test keeps
+them in agreement. Velocity and adaptive-threshold data come from the standalone
+`hooks/velocity.py` and `hooks/thresholds.py` helpers, not from MCP — see
+[ADMINISTRATOR](ADMINISTRATOR.md).
+
+## The `/context-guard:audit` command (optional)
+
+`context_budget` measures a running session. `/context-guard:audit` measures what every
+session loads before the first prompt — `CLAUDE.md`, the skill and agent listings, hooks
+and, with `--probe`, the MCP tool catalogue per server — and writes a dated report. With a
+skill-usage log configured it also lists skills you have not used in the lookback window.
+It recommends; it never archives or edits anything. Configuration:
+[CONFIGURATION](CONFIGURATION.md#static-audit).
+
+## Tuning behavior
+
+All tunables live in `plugin.json` under `configuration` and are read live by the sensor,
+hooks and MCP server — no restart of the plugin is needed, just start a fresh session:
+
+- `thresholds.level_{1..4}_distance` — how close (in remaining-%) each tier fires.
+- `velocity.escalation_rate` — velocity sensitivity (the burn-rate window is fixed at
+  the last 3 readings).
+- `dynamic_threshold.fallback` / `.max_sample_remaining` / `.log_entries` — the adaptive
+  compaction-threshold window and its guardrails.
+- `thresholds.deescalate_confirm` — readings needed before the tier falls again.
+- `retention.*` — log rotation size and telemetry age.
+
+The standalone Python helpers additionally honor environment variables
+(`CONTEXT_VELOCITY_THRESHOLD`, `CONTEXT_HARD_FLOOR`, `CONTEXT_TIER_*`, etc.) documented in
+[ADMINISTRATOR](ADMINISTRATOR.md).
+
+---
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).

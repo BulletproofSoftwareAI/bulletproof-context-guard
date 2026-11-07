@@ -1,0 +1,10 @@
+state/sessions/
+state/telemetry/
+state/compaction.log*
+state/warnings.log*
+state/warnings.log.tmp
+state/compaction-skipped.log*
+state/compaction.log.pre-sanitize-bak
+mcp/__pycache__/
+hooks/__pycache__/
+.conductor/

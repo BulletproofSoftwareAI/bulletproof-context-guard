@@ -1,0 +1,8 @@
+{
+  "report_dir": "~/.claude/context-guard/reports",
+  "usage_log": "~/.claude/context-guard/skill-usage.jsonl",
+  "keep_always": ["example-seasonal-skill"],
+  "window_days": 45,
+  "mcp_probe": false,
+  "mcp_heavy_tools": 100
+}
