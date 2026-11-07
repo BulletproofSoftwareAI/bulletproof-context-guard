@@ -75,7 +75,7 @@ A live per-session `tool_definitions` compartment is not available either, so do
 From Claude Code:
 
 ```text
-/plugin marketplace add bulletproofsoftware-ai/bulletproof-context-guard
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-context-guard
 /plugin install context-guard@context-guard
 ```
 

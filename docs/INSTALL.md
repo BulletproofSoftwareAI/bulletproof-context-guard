@@ -26,7 +26,7 @@ python3 --version   # must be 3.10 or newer
 From inside Claude Code:
 
 ```text
-/plugin marketplace add bulletproofsoftware-ai/bulletproof-context-guard
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-context-guard
 /plugin install context-guard@context-guard
 ```
 
