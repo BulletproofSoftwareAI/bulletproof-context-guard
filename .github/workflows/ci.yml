@@ -4,18 +4,23 @@ on:
   pull_request: { branches: [main] }
 permissions:
   contents: read
+# Where the jobs run: every job is self-hosted when the repository variable BP_RUNNER_LINUX is
+# set (value: the runner label, bp-gha-linux-arm64) and GitHub-hosted when it is not. Delete the
+# variable to go back. The self-hosted runner is linux/arm64, has no sudo, and ships jq and
+# shellcheck, so the steps below must work on both: no unconditional sudo, no x64-only download,
+# and no pip install into the system Python.
 jobs:
   shellcheck:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: ShellCheck
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y shellcheck
+          command -v shellcheck >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y shellcheck; }
           # Warn-only: don't fail the build on style findings
           find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -r shellcheck -S error || echo "::warning::shellcheck reported issues"
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Test suite
