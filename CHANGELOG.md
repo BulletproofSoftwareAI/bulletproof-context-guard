@@ -4,6 +4,23 @@ Versions 3.2.0–3.7.0 were developed and run in the maintainer's environment an
 published here for the first time as part of 3.8.0. Every version listed below is
 included in 3.8.0.
 
+## 3.8.3 — 2026-11-14
+
+No change to the hooks, the MCP server or the audit script.
+
+### CI
+- The Linux jobs in `ci.yml` and the `gate` job in `codeql.yml` run on the self-hosted
+  runner named by the repository variable `BP_RUNNER_LINUX`, and on `ubuntu-latest` when
+  the variable is not set. CodeQL `analyze` stays GitHub-hosted. The shellcheck install
+  only runs when the tool is missing (#2).
+- CodeQL analysis is skipped while the repository is private, where code scanning cannot
+  upload its results; it starts by itself once the repository is public, or with the
+  repository variable `CODEQL_ON_PRIVATE=true` (#1).
+
+### Docs
+- Repository links and install commands (README, SECURITY.md, `docs/INSTALL.md`) point at
+  the `BulletproofSoftwareAI` organization.
+
 ## 3.8.2 — 2026-11-04
 
 ### Fixed

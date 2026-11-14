@@ -6,7 +6,7 @@
     "component": {
       "type": "application",
       "name": "bulletproof-context-guard",
-      "version": "3.8.2",
+      "version": "3.8.3",
       "description": "Claude Code plugin: context-window monitor with 4-tier escalation and a 5-compartment usage MCP server.",
       "licenses": [
         {
