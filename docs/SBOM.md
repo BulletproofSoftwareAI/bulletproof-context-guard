@@ -27,7 +27,7 @@ plugin itself.
 
 No installable packages — only the following stdlib modules are imported across
 `mcp/server.py`, `hooks/thresholds.py`, `hooks/velocity.py`, `hooks/state_dir.py` and
-`scripts/context-audit.py` (3.8.2):
+`scripts/context-audit.py` (3.8.3):
 
 `__future__`, `collections`, `datetime`, `glob`, `json`, `os`, `pathlib`, `platform`, `re`,
 `subprocess`, `sys`, `time`.
