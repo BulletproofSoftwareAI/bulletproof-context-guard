@@ -108,6 +108,31 @@ once. See [CHANGELOG](CHANGELOG.md) for what changed in each release.
 
 Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+## Place in the Bulletproof suite
+
+context-guard is one of the Claude Code plugins in release one (in progress) of the
+[Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware), which is
+not published yet. What the suite's `main` branch records today:
+
+- `components.lock` pins this repository at tag `context-guard--v3.8.3`, commit
+  `fa35b396431844e7c664478f5ed9632f93fb36d5`, for the `workspace` image. This repository's
+  `main` is at that commit.
+- `build/components/context-guard.files` lists the paths copied into that image: the plugin as
+  Claude Code loads it, plus this README, the changelog, the licence files and the text
+  documents in `docs/`. `tests/`, `media/` and `docs/media/` are left out.
+- Inside the image the plugin comes from the suite's own local marketplace, `bulletproof`
+  (`build/components/claude-seed.json`, `images/workspace/rootfs/opt/bp/libexec/bp-claude-plugins`),
+  not from this repository's marketplace.
+- The suite's seed settings (`images/workspace/rootfs/opt/bp/claude-seed/settings.json`) wire
+  the status-line sensor to the seed copy of `scripts/statusline.sh` and set
+  `CONTEXT_GUARD_STATE_DIR` to `/data/claude/context-guard/state`, so the one manual step in
+  [Install](#install) is done for you there.
+- The suite's managed settings (`images/workspace/rootfs/etc/claude-code/managed-settings.json`)
+  set `allowedMcpServers` to an empty list and `allowManagedMcpServersOnly` to `true`. The
+  suite's `docs/m4-test-rules.md` records that this blocks this plugin's `context-budget` MCP
+  server, so the `context_budget` tool is not expected to be available there; that has not been
+  run from this repository.
+
 ## License
 
 Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
