@@ -9,7 +9,7 @@ behaviour, plus an optional audit of what every session loads at start.
 
 ## What it does
 
-There are two cooperating parts in this repo:
+There are three cooperating parts in this repo:
 
 1. **A hook-driven context monitor** (the plugin proper). A status-line sensor reads
    Claude Code's live context telemetry on every render, computes how close the session
