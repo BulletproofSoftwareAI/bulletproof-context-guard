@@ -72,12 +72,18 @@ A live per-session `tool_definitions` compartment is not available either, so do
 
 ## Install
 
-From Claude Code:
+From Claude Code, through the Bulletproof plugin catalog (this installs context-guard only):
 
 ```text
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-context-guard
-/plugin install context-guard@context-guard
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+/plugin install context-guard@bulletproof
 ```
+
+`context-guard@bulletproof` is the plugin's one install name, alone or with the rest of the suite.
+This repository is also a single-plugin marketplace for development
+(`/plugin marketplace add /path/to/this/checkout`, then `context-guard@context-guard`); use one
+install id or the other, not both. Ports and install names of every Bulletproof product:
+[PORTS.md](https://github.com/BulletproofSoftwareAI/bulletproof-marketplace/blob/main/PORTS.md).
 
 The hooks (`SessionStart`, `PreToolUse`, `PreCompact`) and the `context_budget` MCP server
 register themselves from `hooks/hooks.json` and `.mcp.json`.
@@ -91,7 +97,7 @@ Requirements: `bash`, `jq`, Python ≥ 3.10 (standard library only).
 
 ## Updating
 
-`/plugin marketplace update context-guard`, then restart Claude Code. Since **3.8.0** all
+`/plugin marketplace update bulletproof`, then restart Claude Code. Since **3.8.0** all
 state (the learned compaction threshold, warnings and telemetry) lives outside the plugin
 directory, in `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state`, so updates keep it.
 The first 3.8.0 session copies any state from an older in-plugin `state/` directory across
