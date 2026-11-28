@@ -26,12 +26,15 @@ python3 --version   # must be 3.10 or newer
 From inside Claude Code:
 
 ```text
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-context-guard
-/plugin install context-guard@context-guard
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+/plugin install context-guard@bulletproof
 ```
 
-Then restart Claude Code. To try a local checkout instead, run
-`claude --plugin-dir /path/to/bulletproof-context-guard`.
+This installs context-guard only, from the Bulletproof plugin catalog; `context-guard@bulletproof`
+is its one install name, whether you install it alone or with the rest of the suite. Then restart
+Claude Code. To try a local checkout instead, run
+`claude --plugin-dir /path/to/bulletproof-context-guard` (this repository is also a single-plugin
+marketplace for development, which installs as `context-guard@context-guard`).
 
 The hooks self-register through `hooks/hooks.json`. Three events are wired:
 
@@ -59,9 +62,10 @@ render. A plugin cannot set your status line, so this is a one-time manual edit 
 ```
 
 `<plugin-path>` is where Claude Code installed the plugin. For a marketplace install that
-is a versioned directory under `~/.claude/plugins/cache/context-guard/context-guard/`; run
-`ls -d ~/.claude/plugins/cache/context-guard/context-guard/*/` to see it, and update the
-path after a plugin update.
+is a versioned directory under `~/.claude/plugins/cache/bulletproof/context-guard/`; run
+`ls -d ~/.claude/plugins/cache/bulletproof/context-guard/*/` to see it, and update the
+path after a plugin update (with the development marketplace the directory is
+`~/.claude/plugins/cache/context-guard/context-guard/`).
 
 Without the status-line wiring the hooks still run, but the escalation `level`/`notified`
 flags are never written, so no tier warnings fire. The sensor also writes each session's
