@@ -213,6 +213,40 @@ else
     fail "non-UTF-8 consumption.log" "got '${T9_OUT}' want '${T9_WANT}'"
 fi
 
+# ── Test 10: migration imports the most recently ACTIVE legacy dir, never a stale one ──
+# Candidates used to be ordered by the state directory's own mtime and all
+# merged with cp -n, so an old version's state dir whose directory entry was
+# touched later (a cache re-extraction, a stray file) won over the live one,
+# and its stale files filled every gap. The run-once marker then hid the live
+# data for good. The newest file inside each candidate decides now, only that
+# candidate is copied, and the marker records the choice and what was skipped.
+echo ""
+echo "Test 10: the most recently active legacy dir wins; older ones are not merged in"
+CACHE10="${SANDBOX}/home10/.claude/plugins/cache/mkt/context-guard"
+mkdir -p "${CACHE10}/3.0.0/state/sessions/old" "${CACHE10}/3.7.0/state"
+printf '[t] [stale] remaining=40\n' > "${CACHE10}/3.0.0/state/compaction.log"
+printf 'stale-only\n' > "${CACHE10}/3.0.0/state/sessions/old/raw"
+printf '[t] [live] remaining=12\n' > "${CACHE10}/3.7.0/state/compaction.log"
+touch -t 202604071200 "${CACHE10}/3.0.0/state/compaction.log" "${CACHE10}/3.0.0/state/sessions/old/raw"
+touch -t 202611301200 "${CACHE10}/3.7.0/state/compaction.log"
+# Directory mtimes the other way round: the stale dir looks newer.
+touch -t 202611011200 "${CACHE10}/3.7.0/state"
+touch -t 202612011200 "${CACHE10}/3.0.0/state"
+make_plugin "${CACHE10}/3.8.0"
+CFG10="${SANDBOX}/cfg10"
+printf '{"session_id":"stale-%s","source":"startup"}' "$$" \
+    | CLAUDE_CONFIG_DIR="$CFG10" bash "${CACHE10}/3.8.0/hooks/session_start.sh" >/dev/null 2>&1
+NEW10="${CFG10}/context-guard/state"
+M10="${NEW10}/.migrated-from-plugin-root"
+if grep -q '\[live\]' "${NEW10}/compaction.log" 2>/dev/null \
+   && [ ! -e "${NEW10}/sessions/old/raw" ] \
+   && grep -q "migrated from: ${CACHE10}/3.7.0/state " "$M10" 2>/dev/null \
+   && grep -q "skipped (older activity): ${CACHE10}/3.0.0/state " "$M10" 2>/dev/null; then
+    pass "3.7.0 (newest activity) imported alone; 3.0.0 skipped and logged"
+else
+    fail "stale candidate" "compaction=$(cat "${NEW10}/compaction.log" 2>/dev/null) stale-raw=$([ -e "${NEW10}/sessions/old/raw" ] && echo copied || echo absent) marker=$(tr '\n' '|' < "$M10" 2>/dev/null)"
+fi
+
 echo ""
 echo "════════════════════════════════════"
 TOTAL=$((PASS + FAIL))
