@@ -4,6 +4,25 @@ Versions 3.2.0–3.7.0 were developed and run in the maintainer's environment an
 published here for the first time as part of 3.8.0. Every version listed below is
 included in 3.8.0.
 
+## Unreleased
+
+### Added
+- Subscription usage meter in the status line. When Claude Code passes
+  `rate_limits.five_hour` / `rate_limits.seven_day` (`used_percentage`, `resets_at`), the
+  line ends with e.g. `5h ▰▰▱▱▱ 42% · wk ▰▰▰▰▰ 98% ↻Fri 8pm`: yellow from 70%, red from
+  85%, either window optional, nothing shown without `rate_limits`. On by default; turn it
+  off with `configuration.statusline.usage_meter: false` or `CONTEXT_GUARD_USAGE_METER=0`.
+  `tests/test_usage_meter.sh` (6).
+
+### Fixed
+- The one-time legacy-state migration could import a stale directory and hide the live
+  one. Cache candidates were ordered by the `state/` directory's own mtime and every
+  candidate was merged in (`cp -n`), so an old version's state (for example an unused
+  3.0.0 cache directory) could win over, or fill gaps in, the most recent data, and the
+  run-once marker then stopped the live data from ever being copied. Only the candidate
+  with the newest file is copied now; older ones are skipped, and the marker records the
+  choice and each skipped directory. `tests/test_state_dir.sh` Test 10.
+
 ## 3.8.3 — 2026-11-14
 
 No change to the hooks, the MCP server or the audit script.

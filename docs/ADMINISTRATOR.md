@@ -76,7 +76,7 @@ Before 3.8.0 this was `<plugin root>/state`; see
 | `telemetry/<id>-warning.json` | warn | `context_warning` telemetry event. |
 | `telemetry/velocity.json` | `velocity.py` | Standalone velocity computation output. |
 | `telemetry/thresholds.json` | `thresholds.py` | Standalone adaptive-threshold output. |
-| `.migrated-from-plugin-root` | session_start / statusline | Records the one-time legacy-state copy. |
+| `.migrated-from-plugin-root` | session_start / statusline | Records the one-time legacy-state copy: the directory copied (the most recently active candidate) and each older one skipped. |
 
 Session directories older than 24h are auto-pruned on `SessionStart`; `warnings.log`,
 `compaction-skipped.log` and telemetry are bounded by the `retention` settings. The whole
@@ -131,7 +131,7 @@ bash tests/run_tests.sh
 ```
 
 Each suite runs in its own temporary state directory, so the tests never touch real
-state. Nine suites run:
+state. Ten suites run:
 
 - `test_pipeline.sh` — end-to-end lifecycle (all tiers, velocity, logging, compaction,
   recovery, token precision).
@@ -148,7 +148,10 @@ state. Nine suites run:
   metrics, `session_id` path containment, server version, the escalation tier's
   dynamic-threshold rules and action wording, and `tokens_used` agreement.
 - `test_state_dir.sh` — state-dir resolution (shell and Python agree), the one-time
-  legacy migration, and the standalone helpers' exit-0 contract.
+  legacy migration (including the choice of the most recently active legacy directory),
+  and the standalone helpers' exit-0 contract.
+- `test_usage_meter.sh` — the status line's subscription usage meter: bars, colour
+  thresholds, reset labels, absent `rate_limits`, and both opt-outs.
 - `test_audit.sh` — the optional audit's defaults, config handling and opt-in probe.
 
 CI (`.github/workflows/ci.yml`) runs `bash tests/run_tests.sh` and, in warn-only mode,

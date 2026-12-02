@@ -10,6 +10,7 @@ Everything has a working default. Nothing here is required except wiring the sta
 | `CONTEXT_GUARD_STATE_DIR` | `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state` | all hooks, status line, MCP server, Python helpers | Where all runtime state lives. Set it in the environment Claude Code starts from so every component sees the same value. |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | as above, and the audit | Claude Code's own config-dir override; the default state and audit paths follow it, and the status line reads `autoCompactWindow` from `settings.local.json` then `settings.json` in this directory. |
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | unset | status line | Claude Code's auto-compact window override. When set it wins over `autoCompactWindow` in the settings files; when neither is set the payload's model window is used. The smaller of this and the model window is the effective window every tier is computed against. |
+| `CONTEXT_GUARD_USAGE_METER` | unset (meter on) | status line | `0`, `false`, `off` or `no` hides the subscription usage meter. Wins over `statusline.usage_meter` and, unlike `plugin.json`, survives plugin updates. |
 | `CONTEXT_GUARD_AUDIT_CONFIG` | `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/audit.json` | `scripts/context-audit.py` | Path of the optional audit config file. |
 | `CONTEXT_VELOCITY_*`, `CONTEXT_THRESHOLD_WINDOW`, `CONTEXT_HARD_FLOOR`, `CONTEXT_TIER_*` | see [ADMINISTRATOR](ADMINISTRATOR.md#standalone-python-helpers) | standalone `hooks/velocity.py` / `hooks/thresholds.py` | Unchanged from earlier releases. |
 
@@ -31,15 +32,18 @@ version in its own cache directory, so every update started with an empty state
 directory and the learned compaction threshold was lost.
 
 On the first 3.8.0 run, the `SessionStart` hook and the status line copy any legacy
-state into the new directory **once**:
+state into the new directory **once**. The candidates are:
 
-- from `<plugin root>/state` (directory or symlink installs), and
-- for marketplace installs only, from the `state/` of sibling version directories in the
-  plugin cache, newest first.
+- `<plugin root>/state` (directory or symlink installs), and
+- for marketplace installs only, the `state/` of sibling version directories in the
+  plugin cache.
 
-The copy never overwrites a file that already exists in the new directory, leaves the
-legacy directories untouched, and records what it did in
-`<state dir>/.migrated-from-plugin-root`. To redo it, delete that marker file. To start
+Only the candidate with the most recent activity (the newest file anywhere inside it) is
+copied; older candidates, such as the state of a version you stopped using months ago,
+are skipped rather than merged in. The copy never overwrites a file that already exists
+in the new directory, leaves the legacy directories untouched, and records in
+`<state dir>/.migrated-from-plugin-root` which directory it copied, its newest file and
+that file's time, and each skipped directory. To redo it, delete that marker file. To start
 fresh instead, delete the new state directory; it is rebuilt on the next session.
 
 ## `plugin.json` → `configuration`
@@ -58,6 +62,7 @@ editing. `context_budget` reads `thresholds.level_N_distance` and the three
 | `dynamic_threshold.max_sample_remaining` | 30 | Samples above this remaining-% (manual `/compact`) are rejected. |
 | `retention.warnings_log_max_bytes` | 1048576 | `warnings.log` and `compaction-skipped.log` rotate at this size (one `.1` generation kept). |
 | `retention.telemetry_max_age_days` | 7 | Telemetry JSON older than this is pruned on `SessionStart`. |
+| `statusline.usage_meter` | `true` | Show the subscription usage meter (`rate_limits` 5-hour and weekly windows) after the context figures. `false` hides it. |
 
 `compaction.log` is never rotated — it is the dynamic threshold's learning corpus.
 
