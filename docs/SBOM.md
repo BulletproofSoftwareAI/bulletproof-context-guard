@@ -54,7 +54,7 @@ There are no bundled or vendored dependencies whose licenses this project redist
 - CI uses four GitHub Actions, each pinned to a commit SHA: `actions/checkout` (v4) in
   `.github/workflows/ci.yml` and `.github/workflows/codeql.yml`, and
   `github/codeql-action/init`, `github/codeql-action/autobuild` and
-  `github/codeql-action/analyze` (v3) in `codeql.yml`. ShellCheck is installed
+  `github/codeql-action/analyze` (v4) in `codeql.yml`. ShellCheck is installed
   transiently via `apt-get` at CI time and is not part of the shipped artifact.
 
 ---
