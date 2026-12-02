@@ -110,7 +110,7 @@ they never touch your real state):
 bash tests/run_tests.sh
 ```
 
-Expected last line: `Suite: 9/9 test files passed`.
+Expected last line: `Suite: 10/10 test files passed`.
 
 ---
 

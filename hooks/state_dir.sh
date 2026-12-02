@@ -28,14 +28,27 @@ fi
 # One-time copy of pre-3.8 in-plugin state into STATE_DIR.
 # Candidates: "${PLUGIN_ROOT}/state" (directory/symlink installs) and, for
 # marketplace installs, the state dirs of sibling version directories in the
-# plugin cache (<cache>/<marketplace>/<plugin>/<version>/state), newest first.
+# plugin cache (<cache>/<marketplace>/<plugin>/<version>/state).
+# Only the candidate with the most recent activity (newest file anywhere inside
+# it) is copied; the others are skipped and listed in the marker. Neither the
+# directory's own mtime nor a merge of every candidate is used: both let an old
+# version's state (say an untouched 3.0.0 cache dir) win over, or fill gaps in,
+# the live data, and the run-once marker then hid the live data for good.
 # Non-destructive: files already in STATE_DIR win (cp -n), the legacy
 # directories are left in place, and a marker file makes this run once.
+cg_newest_file() { # $1 = dir → prints its most recently modified file, or nothing
+    local f newest=""
+    while IFS= read -r f; do
+        if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest="$f"; fi
+    done < <(find "$1" -type f ! -name '.migrated-from-plugin-root' 2>/dev/null)
+    printf '%s' "$newest"
+}
+
 cg_migrate_legacy_state() {
     local marker="${STATE_DIR}/.migrated-from-plugin-root"
     [ -f "$marker" ] && return 0
     mkdir -p "$STATE_DIR" 2>/dev/null || return 0
-    local dst_real src src_real copied=""
+    local dst_real src src_real seen="" newest best="" best_file="" others=""
     dst_real=$(cd "$STATE_DIR" 2>/dev/null && pwd -P)
     local candidates="${PLUGIN_ROOT}/state"
     # Sibling scan ONLY inside the plugin cache: for a directory install the
@@ -43,19 +56,36 @@ cg_migrate_legacy_state() {
     case "$PLUGIN_ROOT" in
         */plugins/cache/*)
             # shellcheck disable=SC2012  # names are plugin version dirs
-            candidates="${candidates} $(ls -td "$(dirname "$PLUGIN_ROOT")"/*/state 2>/dev/null | tr '\n' ' ')"
+            candidates="${candidates} $(ls -d "$(dirname "$PLUGIN_ROOT")"/*/state 2>/dev/null | tr '\n' ' ')"
             ;;
     esac
     for src in $candidates; do
         [ -d "$src" ] || continue
         src_real=$(cd "$src" 2>/dev/null && pwd -P)
         [ -n "$src_real" ] && [ "$src_real" != "$dst_real" ] || continue
-        case " $copied " in *" $src_real "*) continue ;; esac
-        cp -Rpn "${src_real}/." "${STATE_DIR}/" 2>/dev/null
-        copied="${copied} ${src_real}"
+        case " $seen " in *" $src_real "*) continue ;; esac
+        seen="${seen} ${src_real}"
+        newest=$(cg_newest_file "$src_real")
+        [ -n "$newest" ] || continue   # empty dir: nothing to migrate
+        if [ -z "$best" ] || [ "$newest" -nt "$best_file" ]; then
+            [ -n "$best" ] && others="${others} ${best}|${best_file}"
+            best="$src_real"; best_file="$newest"
+        else
+            others="${others} ${src_real}|${newest}"
+        fi
     done
-    if [ -n "$copied" ]; then
-        printf 'migrated from:%s on %s\n' "$copied" "$(date '+%Y-%m-%d %H:%M:%S')" > "$marker"
+    if [ -n "$best" ]; then
+        cp -Rpn "${best}/." "${STATE_DIR}/" 2>/dev/null
+        {
+            printf 'migrated from: %s (newest file %s, modified %s) on %s\n' \
+                "$best" "${best_file#"${best}"/}" "$(date -r "$best_file" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
+                "$(date '+%Y-%m-%d %H:%M:%S')"
+            local entry
+            for entry in $others; do
+                printf 'skipped (older activity): %s (newest file modified %s)\n' \
+                    "${entry%%|*}" "$(date -r "${entry#*|}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+            done
+        } > "$marker"
     else
         printf 'no legacy state found (checked %s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$marker"
     fi

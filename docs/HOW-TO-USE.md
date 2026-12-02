@@ -12,12 +12,20 @@ day-to-day behavior you will see, how to use the MCP tool, and the optional
 With `scripts/statusline.sh` wired as your status line, every render shows:
 
 ```
-<model>  <used>% used (<tokens>)/<window>  <urgency>
+<model>  <used>% used (<tokens>)/<window>  <urgency>  │  <usage meter>
 ```
 
 The urgency marker reflects the current tier: `◆` (L1), `◆◆` (L2), `◆◆◆` (L3),
 `CRITICAL` (L4), or nothing at L0 (normal). Before any API telemetry is available the
 sensor prints `⟳ --`.
+
+The usage meter shows your subscription's rate-limit windows when Claude Code passes
+them to the status line (`rate_limits.five_hour` and `rate_limits.seven_day`), for
+example `5h ▰▰▱▱▱ 42% · wk ▰▰▰▰▰ 98% ↻Fri 8pm`: one bar block per 20%, yellow from 70%,
+red from 85%, and the time the weekly window resets (the 5-hour reset when it is the only
+window). Either window may be missing; with no `rate_limits` in the input nothing is
+shown. Turn it off with `CONTEXT_GUARD_USAGE_METER=0` or
+`configuration.statusline.usage_meter: false` ([CONFIGURATION](CONFIGURATION.md)).
 
 ## Escalation warnings
 
