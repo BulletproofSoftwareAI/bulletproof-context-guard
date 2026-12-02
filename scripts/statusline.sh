@@ -25,9 +25,16 @@ if [ -f "$CONFIG" ] && command -v jq >/dev/null 2>&1; then
     LOG_ENTRIES=$(jq -r '.configuration.dynamic_threshold.log_entries // 10' "$CONFIG")
     MAX_SAMPLE=$(jq -r '.configuration.dynamic_threshold.max_sample_remaining // 30' "$CONFIG")
     DEESC_CONFIRM=$(jq -r '.configuration.thresholds.deescalate_confirm // 2' "$CONFIG")
+    # `// true` would turn an explicit false into true, so test for false directly.
+    USAGE_METER=$(jq -r 'if .configuration.statusline.usage_meter == false then "false" else "true" end' "$CONFIG")
 else
     L1_DIST=30; L2_DIST=15; L3_DIST=7; L4_DIST=3; FALLBACK_THRESH=16; VELOCITY_RATE=5; LOG_ENTRIES=10; MAX_SAMPLE=30; DEESC_CONFIRM=2
+    USAGE_METER=true
 fi
+# Environment opt-out wins over plugin.json (survives plugin updates).
+case "${CONTEXT_GUARD_USAGE_METER:-}" in
+    0|false|off|no) USAGE_METER=false ;;
+esac
 # Consecutive lower readings required before the enforced tier is relaxed.
 [ -n "${DEESC_CONFIRM:-}" ] && [ "$DEESC_CONFIRM" -ge 1 ] 2>/dev/null || DEESC_CONFIRM=2
 # Basis point equivalents (distance * 100)
@@ -44,6 +51,54 @@ mkdir -p "$SESSION_DIR"
 
 # Save raw input for debugging and pre_compact.sh consumption (per-session)
 echo "$INPUT" > "${SESSION_DIR}/raw"
+
+# ── Subscription usage meter (rate_limits) ──
+# Claude Code passes plan limits as rate_limits.{five_hour,seven_day}
+# .{used_percentage,resets_at}; either window may be absent, and the whole
+# object is absent on plans without limits (nothing is shown then).
+# Rendered as "5h ▰▰▱▱▱ 42% · wk ▰▰▰▰▰ 98% ↻Fri 8pm".
+# Colour: yellow >=70%, red >=85%. Opt out with configuration.statusline
+# .usage_meter=false in plugin.json or CONTEXT_GUARD_USAGE_METER=0.
+# One jq call emits "pct5h reset5h pct7d reset7d"; "-" marks an absent field.
+# Reset labels are pre-formatted: "3pm" within 24h, else "Sat_3pm" ("_" keeps
+# read's field split intact). No subshells below; the sensor runs every turn.
+USAGE_PART=""
+RL=""
+if [ "$USAGE_METER" = "true" ]; then
+    RL=$(echo "$INPUT" | jq -r '
+        def lbl: if . == null then "-" else
+            (if (. - now) < 86400 then strflocaltime("%-l%p") else strflocaltime("%a_%-l%p") end)
+            | sub("AM$"; "am") | sub("PM$"; "pm") end;
+        def pct: if . == null then "-" else floor | tostring end;
+        (.rate_limits // {}) as $r
+        | [($r.five_hour.used_percentage | pct), ($r.five_hour.resets_at | lbl),
+           ($r.seven_day.used_percentage | pct), ($r.seven_day.resets_at | lbl)] | join(" ")' 2>/dev/null)
+fi
+usage_seg() { # $1 = label, $2 = integer percent → appends coloured segment to USAGE_PART
+    local filled=$(( ($2 + 10) / 20 )) i bar="" colour="" reset=""
+    [ "$filled" -gt 5 ] && filled=5
+    for i in 1 2 3 4 5; do
+        if [ "$i" -le "$filled" ]; then bar="${bar}▰"; else bar="${bar}▱"; fi
+    done
+    [ "$2" -ge 70 ] && colour=$'\033[33m'
+    [ "$2" -ge 85 ] && colour=$'\033[31m'
+    [ -n "$colour" ] && reset=$'\033[0m'
+    USAGE_PART="${USAGE_PART}${colour}${1} ${bar} ${2}%${reset}"
+}
+if [ -n "$RL" ]; then
+    read -r RL_5H RL_5H_RESET RL_7D RL_7D_RESET <<< "$RL"
+    if [ "$RL_5H" != "-" ] 2>/dev/null && [ "$RL_5H" -ge 0 ] 2>/dev/null; then
+        usage_seg 5h "$RL_5H"
+        # Show the 5h reset only when it is the sole window (keeps the line short).
+        [ "$RL_7D" = "-" ] && [ "$RL_5H_RESET" != "-" ] && USAGE_PART="${USAGE_PART} ↻${RL_5H_RESET//_/ }"
+    fi
+    if [ "$RL_7D" != "-" ] 2>/dev/null && [ "$RL_7D" -ge 0 ] 2>/dev/null; then
+        [ -n "$USAGE_PART" ] && USAGE_PART="${USAGE_PART} · "
+        usage_seg wk "$RL_7D"
+        [ "$RL_7D_RESET" != "-" ] && USAGE_PART="${USAGE_PART} ↻${RL_7D_RESET//_/ }"
+    fi
+fi
+USAGE_SUFFIX="${USAGE_PART:+  │  ${USAGE_PART}}"
 
 # ── Extract model info ──
 MODEL_ID=$(echo "$INPUT" | jq -r '.model.id // "unknown"' 2>/dev/null)
@@ -131,7 +186,7 @@ fi
 
 # No valid data yet (session just started, no API calls yet)
 if [ "$REMAINING" = "-1" ] || [ -z "$REMAINING" ]; then
-    echo "⟳ --"
+    echo "⟳ --${USAGE_SUFFIX}"
     exit 0
 fi
 
@@ -324,9 +379,9 @@ case "$LEVEL" in
 esac
 
 if [ -n "$MODEL_LABEL" ]; then
-    echo "${MODEL_LABEL}  ${CTX_PART}${URGENCY}"
+    echo "${MODEL_LABEL}  ${CTX_PART}${URGENCY}${USAGE_SUFFIX}"
 else
-    echo "${CTX_PART}${URGENCY}"
+    echo "${CTX_PART}${URGENCY}${USAGE_SUFFIX}"
 fi
 
 exit 0

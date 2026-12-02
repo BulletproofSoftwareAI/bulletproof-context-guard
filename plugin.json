@@ -25,6 +25,9 @@
     "retention": {
       "warnings_log_max_bytes": 1048576,
       "telemetry_max_age_days": 7
+    },
+    "statusline": {
+      "usage_meter": true
     }
   }
 }
