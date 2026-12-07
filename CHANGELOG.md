@@ -4,7 +4,7 @@ Versions 3.2.0–3.7.0 were developed and run in the maintainer's environment an
 published here for the first time as part of 3.8.0. Every version listed below is
 included in 3.8.0.
 
-## Unreleased
+## 3.9.0 — 2026-12-07
 
 ### Added
 - Subscription usage meter in the status line. When Claude Code passes

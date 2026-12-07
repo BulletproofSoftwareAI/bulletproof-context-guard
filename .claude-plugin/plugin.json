@@ -1,6 +1,6 @@
 {
   "name": "context-guard",
-  "version": "3.8.3",
+  "version": "3.9.0",
   "description": "Context window monitor — measures where your context goes (5-compartment breakdown and prompt-cache behaviour via the context_budget MCP tool) and warns the model in 4 tiers before auto-compaction, with a dynamic threshold, token-level precision, velocity tracking, state-save verification and post-compaction recovery. Warnings are advisory: every tier tells the model to keep working into compaction. Optional: a static session-load audit (/context-guard:audit).",
   "author": {
     "name": "bulletproofsoftware-ai"
