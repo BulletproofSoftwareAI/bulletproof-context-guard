@@ -8,7 +8,7 @@
     {
       "name": "context-guard",
       "description": "Context window monitor: compartment + prompt-cache measurement, 4-tier advisory warnings before auto-compaction, compaction recovery",
-      "version": "3.8.3",
+      "version": "3.9.0",
       "source": "./",
       "author": {
         "name": "bulletproofsoftware-ai"
