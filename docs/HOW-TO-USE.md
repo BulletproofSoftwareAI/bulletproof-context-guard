@@ -35,13 +35,16 @@ session crosses into a higher tier. Each tier fires **once**:
 
 - **L1 (≤30% to compaction)** — a nudge to optimize: delegate exploration to subagents,
   use `offset`/`limit` on Read, cap Grep with `head_limit`, summarize instead of quoting.
-- **L2 (≤15%)** — silently save session state, summarize outputs, keep working.
-- **L3 (≤7%)** — save final state with exact resume steps, then keep working:
-  auto-compaction is the designed handoff.
-- **L4 (≤3%)** — auto-compaction imminent and expected. This tier is persistent: it
-  re-reminds on every tool call. A subagent dispatch (the `Agent` tool; `Task` on older
-  Claude Code builds) gets an extra warning to keep the subagent's return small. **No tool
-  is ever refused.**
+- **L2 (≤15%)** — write the session state (task, findings, next steps, key paths) to the
+  session's state file, along with other tool calls, and keep working.
+- **L3 (≤7%)** — state saved: keep working. Not saved: the same request.
+- **L4 (≤3%)** — as L3, and auto-compaction is next. A save more than 40 tool calls old:
+  one request to add what changed since. If the state is still not saved after
+  5 more tool calls and a new model step, one reminder follows. **No tool is ever refused.**
+
+Once the state is saved nothing more is asked until the next compaction. Tool calls made
+inside a subagent get no message and do not use up the main thread's (this needs a Claude
+Code version that sends `agent_id` in the hook input).
 
 The distances above are the defaults; each message quotes the configured
 `thresholds.level_N_distance`.
@@ -51,40 +54,48 @@ releases did, and hard-blocked subagent dispatch at L4; the model complied and e
 session before auto-compaction could run, so the "compaction recovery" path rarely
 happened at all.
 
-State is saved with a `memory_scratch` tool (key `session-state`) when one is available,
-or written to `<state dir>/sessions/<session_id>/session-state.md` when it is not. The
-post-compaction resume message points at both.
+State is saved to `<state dir>/sessions/<session_id>/session-state.md`, one file per
+session. Up to 3.9 the messages named one `memory_scratch` key, `session-state`, for all
+sessions, so two sessions on one machine could overwrite each other's state. A save
+confirmed that way before the update is still read once after the next compaction.
 
-The warnings deliberately instruct the assistant **not** to mention context limits to the
-user unless asked — they steer behavior silently.
+The messages say that the user need not be told; you see the same text as a system message.
 
-### Confirming a state save
+### How a save is recognized
 
-L2–L4 warnings ask the assistant to confirm a save by writing a marker file (the warning
-carries the full path):
+There is no confirm step: a non-empty `session-state.md` is the save. At compaction it is
+renamed to `session-state.resume.md`, which the resume message names, so the next cycle
+starts without one.
 
-```bash
-echo saved > <state dir>/sessions/<session_id>/state_saved
-```
+The default state directory is under `~/.claude`, which Claude Code protects: outside
+`bypassPermissions` mode the write can bring up a permission prompt. If it is refused the
+session simply continues from the summary. To avoid the prompt, set
+`CONTEXT_GUARD_STATE_DIR` to a directory outside `~/.claude` and allow writes there.
 
-That marker is what lets the next post-`/compact` `SessionStart` choose the **good
-recovery** path (retrieve saved state and resume) over the **degraded recovery** path
-(warn that the save was unconfirmed and ask the user).
+### How much a save is worth
+
+Little, as far as it was measured. In 300 main-session compactions of one user, 209 had a
+save before them, and in 24 of those (11%) the saved state was read within the next 15 tool
+calls. Claude Code writes its own summary at every compaction and the work mostly continues
+from that. This is why a save is not asked for again once it is there, and never in a call of its own.
 
 ## Compaction recovery
 
 When Claude Code compacts (auto or `/compact`):
 
-1. `pre_compact.sh` records the event. If the remaining-% is a genuine auto-compaction
-   sample (≤ `max_sample_remaining`, default 30) it is appended to `compaction.log` and
+1. `pre_compact.sh` records the event. If it was automatic (Claude Code says so; without
+   that, remaining ≤ `max_sample_remaining`, default 30) it is appended to `compaction.log` and
    feeds the dynamic threshold; otherwise it is routed to `compaction-skipped.log` so
    manual `/compact` events do not poison the estimate.
    It then clears the session's escalation state (`level`, `notified`, `velocity`,
    `deesc`), so the tier is re-derived from the first status-line render after
    compaction.
 2. On the next `SessionStart` with `source=compact`, velocity samples and any pending
-   de-escalation are discarded (invalid after compaction), and the recovery message is
-   chosen based on the `state_saved` marker.
+   de-escalation are discarded (invalid after compaction). The recovery message points at
+   the saved file, or says that nothing was saved and to continue from the summary.
+
+Compactions inside a subagent change none of this: they neither clear the main thread's
+levels nor feed the threshold.
 
 ## The `context_budget` MCP tool
 

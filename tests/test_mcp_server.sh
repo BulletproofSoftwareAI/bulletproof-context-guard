@@ -297,13 +297,13 @@ POISON_DIR="${STATE_DIR}/sessions/${POISON_SESSION}"
 mkdir -p "$POISON_DIR"
 printf '{"session_id":"%s","context_window":{"used_percentage":60,"remaining_percentage":40,"context_window_size":200000}}' \
     "$POISON_SESSION" > "${POISON_DIR}/raw"
-for _ in 1 2 3 4 5 6 7 8 9 10; do echo "[t] [x] remaining=94 model=x window=200K"; done > "${STATE_DIR}/compaction.log"
+for _ in 1 2 3 4 5 6 7 8 9 10; do echo "[t] [x] remaining=94 model=x window=200K thread=main"; done > "${STATE_DIR}/compaction.log"
 OUT=$(call_with_session "\"${POISON_SESSION}\"")
 rm -f "${STATE_DIR}/compaction.log" "${POISON_DIR}/raw"; rmdir "$POISON_DIR" 2>/dev/null
-# Every sample is above max_sample_remaining (30), so the fallback (16) applies:
-# distance 40-16 = 24 → L1, exactly what statusline.sh computes.
-if echo "$OUT" | jq -e '.escalation.tier == 1 and .escalation.distance_to_compaction == 24' >/dev/null 2>&1; then
-    pass "remaining=94 samples rejected → L1 (distance 24), as the sensor does"
+# Every sample is above max_sample_remaining (30), so the fallback applies ("auto" at
+# 200K: 33k tokens = 17%): distance 40-17 = 23 → L1, exactly what statusline.sh computes.
+if echo "$OUT" | jq -e '.escalation.tier == 1 and .escalation.distance_to_compaction == 23' >/dev/null 2>&1; then
+    pass "remaining=94 samples rejected → L1 (distance 23), as the sensor does"
 else
     fail "MCP threshold poisoning" "$(echo "$OUT" | jq -c '.escalation' 2>/dev/null)"
 fi
@@ -329,13 +329,13 @@ log.unlink(missing_ok=True)
 out.append(server.determine_escalation_tier(40, cfg({"fallback": 25}))["tier"])
 # log_entries=2: 8 older samples at 28, 2 newest at 10 → threshold 10 → distance 20 → L1
 # (a hard-coded last-10 window averages to 24 → distance 6 → L3)
-log.write_text("".join(f"[t] [x] remaining={v}\n" for v in [28] * 8 + [10, 10]))
+log.write_text("".join(f"[t] [x] remaining={v} thread=main\n" for v in [28] * 8 + [10, 10]))
 out.append(server.determine_escalation_tier(30, cfg({"log_entries": 2}))["tier"])
 # fallback above max_sample_remaining is clamped to it: fallback 50, max 30 → 30
 log.unlink()
 out.append(server.determine_escalation_tier(60, cfg({"fallback": 50, "max_sample_remaining": 30}))["distance_to_compaction"])
 # an unparseable sample is skipped, not allowed to discard the whole log
-log.write_text("[t] [x] remaining=unknown\n[t] [x] remaining=10\n")
+log.write_text("[t] [x] remaining=unknown thread=main\n[t] [x] remaining=10 thread=main\n")
 out.append(server.determine_escalation_tier(30, cfg({}))["distance_to_compaction"])
 print(" ".join(map(str, out)))
 PY

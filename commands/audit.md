@@ -31,6 +31,7 @@ schemas are not measured.
    - a table of the always-loaded blocks (CLAUDE.md, skill listing, agent listing,
      MCP names if measured, hook count),
    - the largest trim candidates with their measured size,
+   - what context-guard itself cost (messages, state saves),
    - unused skills, if the dead-weight check ran,
    - recommended actions. Trim levers: shorten skill/agent `description` fields;
      `permissions.deny` on individual MCP tools; `disabledMcpjsonServers` for a whole

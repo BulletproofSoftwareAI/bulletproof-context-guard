@@ -90,3 +90,57 @@ cg_migrate_legacy_state() {
         printf 'no legacy state found (checked %s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$marker"
     fi
 }
+
+# ── Shared by warn.sh, pre_compact.sh and session_start.sh ──
+
+# Hook input carries agent_id only when the hook fires inside a subagent (or an
+# in-process teammate). Levels, state and compaction samples describe the MAIN
+# thread's window, so every hook stays silent and writes nothing there.
+cg_in_subagent() { # $1 = hook input JSON
+    printf '%s' "$1" | jq -e '(.agent_id // "") != ""' >/dev/null 2>&1
+}
+
+# Is the state of the current compaction cycle saved? A non-empty
+# session-state.md is the proof, because every compaction moves it away
+# (cg_close_cycle). `state_saved` is the marker sessions wrote up to 3.9.
+cg_state_saved() { # $1 = session dir
+    [ -s "$1/session-state.md" ] || [ -f "$1/state_saved" ]
+}
+
+# First contact with a session that ran under 3.9 or older: a state file there may
+# be from any earlier cycle, so it does not count as this cycle's save. A
+# `state_saved` marker stays and is honoured once after the next compaction.
+cg_adopt_session() { # $1 = session dir
+    [ -e "$1/format-3.10" ] && return 0
+    [ -s "$1/session-state.md" ] && mv -f "$1/session-state.md" "$1/session-state.prev.md"
+    : > "$1/format-3.10"
+}
+
+# End a cycle: this cycle's state becomes the one to resume from, and the path
+# is free for the next save. A state that was already resumed from is kept as
+# the previous one; one whose compaction never finished stays the one to resume.
+cg_close_cycle() { # $1 = session dir
+    if [ -s "$1/session-state.md" ]; then
+        [ -s "$1/session-state.resume.md" ] && mv -f "$1/session-state.resume.md" "$1/session-state.prev.md"
+        mv -f "$1/session-state.md" "$1/session-state.resume.md"
+        rm -f "$1/state_saved"
+        rm -f "$1/resumed"
+    elif [ -s "$1/session-state.resume.md" ] && [ -e "$1/resumed" ]; then
+        mv -f "$1/session-state.resume.md" "$1/session-state.prev.md"
+    fi
+}
+
+# Tool calls of the main thread since the last compaction (one byte per call).
+cg_calls() { # $1 = session dir
+    local n=0
+    [ -f "$1/calls" ] && n=$(wc -c < "$1/calls" 2>/dev/null | tr -d ' ')
+    echo "${n:-0}"
+}
+
+# One line per message. chars and call let the audit work out what the guard
+# itself costs: the text once, and again with every later call until compaction.
+cg_log() { # $1 session id, $2 session dir, $3 tier, $4 trigger, $5 chars, $6 extra fields
+    printf '[%s] [%s] tier=%s trigger=%s chars=%s call=%s %s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$3" "$4" "$5" "$(cg_calls "$2")" "$6" \
+        >> "${STATE_DIR}/warnings.log"
+}

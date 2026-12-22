@@ -58,7 +58,7 @@ make_input() {
 }
 
 # Clean threshold fixture: samples 14 and 10 (0 is filtered out) → threshold 12.
-printf '[t] [x] remaining=0\n[t] [x] remaining=14\n[t] [x] remaining=10\n' > "$COMPACTION_LOG"
+printf '[t] [x] remaining=0 thread=main\n[t] [x] remaining=14 thread=main\n[t] [x] remaining=10 thread=main\n' > "$COMPACTION_LOG"
 
 echo "Context Guard v3.3 — tier de-escalation"
 echo "Session: ${TEST_SESSION}"
@@ -136,22 +136,31 @@ else
 fi
 
 # ── Test 7: integration — warn.sh goes quiet once the tier relaxes ──
-# This is the whole point. While pinned at L4, warn.sh injects a reminder on
-# EVERY tool call, burning the context it exists to protect. De-escalation must
-# silence it. (Through v3.6 this test asserted a permissionDecision:"deny" on
-# Task at L4; v3.7 removed that refusal, so the observable is the reminder
-# itself, not a denial — Task is never refused at any tier now.)
+# At L4 with nothing saved one reminder is due REMIND_AFTER calls after the
+# announcement. A session that has relaxed to a lower tier must not get it.
 echo ""
 echo "Test 7: warn.sh goes silent after the tier relaxes"
 rm -rf "$SESSION_DIR"
 run_statusline "$(make_input 3 970000 1000000)"   # L4
 rm -f "${SESSION_DIR}/level"
-AT_L4=$(printf '{"session_id":"%s","tool_name":"Task"}' "$TEST_SESSION" \
-    | bash "${PLUGIN_ROOT}/hooks/warn.sh")
+calls() { # $1 = number of tool calls; prints the last hook output
+    local i out=""
+    for ((i = 0; i < $1; i++)); do
+        out=$(printf '{"session_id":"%s","tool_name":"Task"}' "$TEST_SESSION" | bash "${PLUGIN_ROOT}/hooks/warn.sh")
+    done
+    printf '%s' "$out"
+}
+echo 4 > "${SESSION_DIR}/level"
+calls 5 >/dev/null                  # announcement and 4 more calls
+run_statusline "$(make_input 3 971000 1000000)"   # a later model step
+AT_L4=$(calls 1)                    # due now
+rm -f "${SESSION_DIR}/l4_reminded"
+echo 4 > "${SESSION_DIR}/level"     # a second climb into L4
+calls 5 >/dev/null                  # the next call would remind
+run_statusline "$(make_input 3 972000 1000000)"
 run_statusline "$(make_input 80 200000 1000000)"
 run_statusline "$(make_input 80 200000 1000000)"
-AFTER=$(printf '{"session_id":"%s","tool_name":"Task"}' "$TEST_SESSION" \
-    | bash "${PLUGIN_ROOT}/hooks/warn.sh")
+AFTER=$(calls 1)
 # Never a refusal, at either tier.
 DENIED=$(printf '%s\n%s' "$AT_L4" "$AFTER" | grep -c 'permissionDecision' || true)
 if [ -n "$AT_L4" ] && [ "$AT_L4" != '{}' ] && [ "$AFTER" = '{}' ] && [ "$DENIED" -eq 0 ]; then

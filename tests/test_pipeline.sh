@@ -92,7 +92,7 @@ fi
 # Pin a deterministic dynamic threshold (~14) so the escalation tests below are
 # independent of ambient compaction.log contents. Tests 11/14/15 manage the log
 # themselves; cleanup restores the real one.
-printf '[t] [x] remaining=14\n[t] [x] remaining=14\n[t] [x] remaining=14\n' > "${STATE_DIR}/compaction.log"
+printf '[t] [x] remaining=14 thread=main\n[t] [x] remaining=14 thread=main\n[t] [x] remaining=14 thread=main\n' > "${STATE_DIR}/compaction.log"
 
 # ══════════════════════════════════════
 # Test 1: Fresh session startup
@@ -155,22 +155,22 @@ else
 fi
 
 # ══════════════════════════════════════
-# Test 5: L2 escalation with state_saved instruction
+# Test 5: L2 escalation asks for the state file
 # ══════════════════════════════════════
 echo ""
-echo "Test 5: L2 escalation with state_saved instruction"
+echo "Test 5: L2 escalation asks for the state file"
 # Reset velocity to prevent carryover from tests 3-4 causing false velocity bump
 rm -f "${SESSION_DIR}/velocity"
 SL_OUT=$(run_statusline "$(make_statusline_input 28)")
 WARN_OUT=$(run_warn "$(make_warn_input)")
-if echo "$WARN_OUT" | grep -q '≤15%' && echo "$WARN_OUT" | grep -q 'state_saved'; then
-    pass "L2: warning contains ≤15% and state_saved instruction"
+if echo "$WARN_OUT" | grep -q '≤15%' && echo "$WARN_OUT" | grep -q 'session-state.md'; then
+    pass "L2: warning contains ≤15% and names the state file"
 else
     fail "L2 escalation" "SL='$SL_OUT' WARN='$WARN_OUT'"
 fi
 
 # ══════════════════════════════════════
-# Test 6: L3 escalation + persistent reminder
+# Test 6: L3 escalation
 # ══════════════════════════════════════
 echo ""
 echo "Test 6: L3 escalation (one-shot)"
@@ -179,10 +179,10 @@ rm -f "${SESSION_DIR}/velocity"
 SL_OUT=$(run_statusline "$(make_statusline_input 20)")
 WARN_OUT=$(run_warn "$(make_warn_input)")
 if echo "$WARN_OUT" | grep -q '≤7%'; then
-    # L3 is one-shot in v3.1 (persistent reminders are L4-only) — next call is silent
+    # every level is one-shot — next call is silent
     REMIND_OUT=$(run_warn "$(make_warn_input)")
     if [ "$REMIND_OUT" = '{}' ] || [ -z "$REMIND_OUT" ]; then
-        pass "L3: one-shot escalation, silent thereafter (L4-only persistence)"
+        pass "L3: one-shot escalation, silent thereafter"
     else
         fail "L3 one-shot" "unexpected second warning: '$REMIND_OUT'"
     fi
@@ -198,8 +198,8 @@ echo "Test 7: L4 escalation — continue into compaction"
 rm -f "${SESSION_DIR}/velocity"
 SL_OUT=$(run_statusline "$(make_statusline_input 16)")
 WARN_OUT=$(run_warn "$(make_warn_input)")
-if echo "$WARN_OUT" | grep -q '≤3% to compaction' && echo "$WARN_OUT" | grep -q 'state_saved'; then
-    pass "L4: continue-into-compaction warning with state_saved instruction"
+if echo "$WARN_OUT" | grep -q '≤3% to compaction' && echo "$WARN_OUT" | grep -q 'session-state.md'; then
+    pass "L4: continue-into-compaction warning names the state file"
 else
     fail "L4 escalation" "WARN='$WARN_OUT'"
 fi
@@ -293,7 +293,7 @@ echo "Test 12: Post-compaction resume — state saved"
 mkdir -p "$SESSION_DIR"
 echo "saved" > "${SESSION_DIR}/state_saved"
 OUTPUT=$(run_session_start "$(make_session_start_input compact)")
-if echo "$OUTPUT" | grep -q 'memory_scratch' && ! echo "$OUTPUT" | grep -q 'WARNING'; then
+if echo "$OUTPUT" | grep -q 'memory_scratch' && ! echo "$OUTPUT" | grep -q 'no state was saved'; then
     # state_saved should be cleaned after reading
     if [ ! -f "${SESSION_DIR}/state_saved" ]; then
         pass "Post-compact (saved): good recovery, flag cleaned"
@@ -311,7 +311,7 @@ echo ""
 echo "Test 13: Post-compaction resume — state NOT saved"
 rm -f "${SESSION_DIR}/state_saved"
 OUTPUT=$(run_session_start "$(make_session_start_input compact)")
-if echo "$OUTPUT" | grep -q 'WARNING' && echo "$OUTPUT" | grep -q 'NOT confirmed'; then
+if echo "$OUTPUT" | grep -q 'no state was saved'; then
     pass "Post-compact (not saved): degraded recovery warning"
 else
     fail "Post-compact (not saved)" "OUTPUT='$OUTPUT'"
@@ -327,7 +327,7 @@ rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified" "${SESSION_DIR}/velocity"
 # Remove real compaction.log, write synthetic one with avg remaining=20 (<=max_sample)
 rm -f "${STATE_DIR}/compaction.log"
 for i in 18 19 20 21 22; do
-    echo "[2026-03-14 00:00:00] [synthetic] remaining=$i" >> "${STATE_DIR}/compaction.log"
+    echo "[2026-03-14 00:00:00] [synthetic] remaining=$i thread=main" >> "${STATE_DIR}/compaction.log"
 done
 # Verify the dynamic threshold is ACTIVE via behavior: threshold=20 makes
 # remaining=22 → distance=2 → L4. The fallback threshold (16) would give

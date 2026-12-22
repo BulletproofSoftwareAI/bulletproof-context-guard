@@ -122,7 +122,7 @@ def load_config():
         return {"level_1_distance": 30, "level_2_distance": 15, "level_3_distance": 7, "level_4_distance": 3}
 
 
-_DYNAMIC_THRESHOLD_DEFAULTS = {"log_entries": 10, "fallback": 16, "max_sample_remaining": 30}
+_DYNAMIC_THRESHOLD_DEFAULTS = {"log_entries": 10, "fallback": "auto", "max_sample_remaining": 30}
 
 
 def load_dynamic_threshold_config():
@@ -564,11 +564,24 @@ def analyze_cache(transcript_path):
         return None
 
 
-def determine_escalation_tier(remaining_pct, config):
+def window_label(size):
+    """Same form as the status line writes into compaction.log."""
+    if size >= 1000000:
+        return f"{size // 1000000}M"
+    return f"{size // 1000}K" if size >= 1000 else str(size)
+
+
+def sample_window(line):
+    found = re.search(r" window=(\d+[KM]?)", line)
+    return found.group(1) if found else None
+
+
+def determine_escalation_tier(remaining_pct, config, window_size=None):
     """Map remaining percentage to escalation tier.
 
     The compaction threshold follows the same rules as statusline.sh §2a:
-    average the last `log_entries` samples from compaction.log, keep only
+    average the last `log_entries` samples of the main thread and this window
+    size from compaction.log, keep only
     0 < remaining <= `max_sample_remaining` (manual /compact samples would
     otherwise inflate it), fall back to `fallback`, and clamp the result to
     `max_sample_remaining`. This used to hard-code fallback=16 and a last-10
@@ -581,11 +594,19 @@ def determine_escalation_tier(remaining_pct, config):
     """
     dt = load_dynamic_threshold_config()
     max_sample = dt["max_sample_remaining"]
+    label = window_label(window_size) if window_size else None
     compact_threshold = dt["fallback"]
+    if compact_threshold == "auto":  # about 33k tokens below the window, as statusline.sh
+        compact_threshold = 16
+        if window_size:
+            compact_threshold = min(50, (3300000 + window_size // 2) // window_size)
+            max_sample = max(max_sample, compact_threshold + 2)
     compaction_log = STATE_DIR / "compaction.log"
     if compaction_log.exists():
         try:
-            lines = compaction_log.read_text(errors="replace").strip().split("\n")[-dt["log_entries"]:]
+            lines = [ln for ln in compaction_log.read_text(errors="replace").split("\n")
+                     if " thread=main" in ln and sample_window(ln) in (None, label or sample_window(ln))]
+            lines = lines[-dt["log_entries"]:]
         except OSError:
             lines = []
         values = []
@@ -606,11 +627,11 @@ def determine_escalation_tier(remaining_pct, config):
 
     # v3.7 wording: every tier says keep working. Auto-compaction is the designed
     # handoff, and stop/wind-down instructions ended sessions before it fired.
-    save = "memory_scratch key 'session-state', or <state dir>/sessions/<id>/session-state.md if memory_scratch is unavailable"
+    save = "write <state dir>/sessions/<id>/session-state.md"
     if distance <= config["level_4_distance"]:
         return {"tier": 4, "label": "CRITICAL", "distance_to_compaction": distance, "action": f"Auto-compaction is imminent and expected: save state now if not yet saved ({save}), then continue working - compaction is the handoff"}
     elif distance <= config["level_3_distance"]:
-        return {"tier": 3, "label": "HIGH", "distance_to_compaction": distance, "action": f"Save final state ({save}), then continue working - auto-compaction handles the handoff"}
+        return {"tier": 3, "label": "HIGH", "distance_to_compaction": distance, "action": f"Save state if not yet saved ({save}), then continue working - auto-compaction handles the handoff"}
     elif distance <= config["level_2_distance"]:
         return {"tier": 2, "label": "MEDIUM", "distance_to_compaction": distance, "action": f"Save state ({save}), summarize outputs, continue working"}
     elif distance <= config["level_1_distance"]:
@@ -683,7 +704,7 @@ def handle_context_budget(params):
     tokens_used = _tokens_used(cw)
 
     compartments = estimate_compartments(session_data)
-    escalation = determine_escalation_tier(remaining_pct, config)
+    escalation = determine_escalation_tier(remaining_pct, config, window_size if isinstance(window_size, int) and window_size > 0 else None)
     cache = analyze_cache(session_data.get("transcript_path", ""))
 
     result = {

@@ -47,22 +47,22 @@ All escalation guidance is non-blocking and instructs the model to carry on work
 | Tier | Label | Trigger Distance | Guidance & System Behavior |
 | :--- | :--- | :--- | :--- |
 | **L1** | LOW | $\le 30\%$ | Nudge to optimize context: delegate exploration to subagents, apply `offset`/`limit` on `Read`, cap `Grep` with `head_limit`, and summarize instead of quoting large texts. |
-| **L2** | MEDIUM | $\le 15\%$ | Silently save session state (via `memory_scratch` or to `<session dir>/session-state.md`), summarize outputs, and keep working. |
-| **L3** | HIGH | $\le 7\%$ | Save final state with explicit resume steps and continue working; auto-compaction is treated as the designed handoff. |
-| **L4** | CRITICAL | $\le 3\%$ | Auto-compaction imminent. Re-emits a persistent reminder on every tool call. Subagent dispatches (`Agent` tool, or `Task` on older builds) receive an advisory warning to keep returned payloads compact. **No tools are ever blocked.** |
+| **L2** | MEDIUM | $\le 15\%$ | Write the session state to `<session dir>/session-state.md`, along with other tool calls, and keep working. |
+| **L3** | HIGH | $\le 7\%$ | State saved: keep working. Not saved: the same request again. |
+| **L4** | CRITICAL | $\le 3\%$ | Auto-compaction imminent. If the state is still not saved after 5 more tool calls, one reminder. No tool is refused. |
 
 #### Compaction Recovery Lifecycle
-1. **Pre-Compaction Event:** When auto-compaction triggers, `hooks/pre_compact.sh` captures the event. If the remaining percentage is $\le 30\%$ (`max_sample_remaining`), it appends the sample to `compaction.log` to calibrate the dynamic threshold. Higher remaining values (manual `/compact`) are diverted to `compaction-skipped.log`. Session escalation flags (`level`, `notified`, `velocity`, `deesc`) are cleared.
-2. **Post-Compaction Bootstrap:** On the subsequent `SessionStart` event (with `source=compact`), the hook checks for the presence of a confirmation file written by the model (`echo saved > <state dir>/sessions/<session_id>/state_saved`).
-   * **Good Recovery:** If `state_saved` exists, the plugin instructs the model to retrieve its saved state and resume smoothly.
-   * **Degraded Recovery:** If `state_saved` is missing, the plugin alerts the model that state saving was unconfirmed and prompts for user guidance.
+1. **Pre-Compaction Event:** When auto-compaction triggers, `hooks/pre_compact.sh` captures the event. If it was automatic, it appends the sample to `compaction.log` to calibrate the dynamic threshold. A manual `/compact` is diverted to `compaction-skipped.log`. Session escalation flags (`level`, `notified`, `velocity`, `deesc`) are cleared.
+2. **Post-Compaction Bootstrap:** On the subsequent `SessionStart` event (with `source=compact`), the hook checks whether `session-state.md` was written in this compaction cycle.
+   * **Good Recovery:** If so, the plugin points the model at the saved file.
+   * **Degraded Recovery:** If not, it says that nothing was saved and to continue from the summary.
 
 ---
 
 ### 3. Design and Safety Properties
 
 * **Compaction-Friendly Non-Blocking Architecture:** Since v3.7, the plugin no longer denies subagent dispatches or instructs the model to pause/stop sessions. By encouraging continuous operation into auto-compaction, it allows Claude Code’s built-in state handoff mechanisms to function as intended.
-* **Dynamic Threshold Calibration and Anti-Poisoning:** The compaction boundary is learned dynamically from the last 10 auto-compaction samples in `compaction.log` (default fallback is 16%). Manual `/compact` commands executed at high remaining context headroom (e.g., 94% remaining) are filtered out via `max_sample_remaining` (30%) and logged separately to prevent threshold inflation ("threshold poisoning").
+* **Dynamic Threshold Calibration and Anti-Poisoning:** The compaction boundary is learned dynamically from the last 10 auto-compaction samples in `compaction.log` (until then: 33k tokens below the window). Manual `/compact` commands executed at high remaining context headroom (e.g., 94% remaining) are filtered out via `max_sample_remaining` (30%) and logged separately to prevent threshold inflation ("threshold poisoning").
 * **Tier Hysteresis and Silent De-escalation:** If context usage drops without triggering a compaction (such as micro-compactions or transient velocity bursts), the enforced tier drops only after `thresholds.deescalate_confirm` (default 2) consecutive lower readings. Tier de-escalation occurs silently without re-announcing warnings.
 * **Runtime State Isolation:** All runtime state is kept outside the plugin installation directory in `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state` (configurable via `CONTEXT_GUARD_STATE_DIR`). This prevents marketplace updates from wiping learned compaction thresholds, telemetry, or warning histories. Legacy state directories from pre-3.8 versions are migrated once automatically.
 * **Input Containment & Path Validation:** The MCP server strictly validates the untrusted `session_id` argument. It requires a single plain path segment (`[A-Za-z0-9._-]`, no leading dot) resolving strictly inside the `sessions/` directory. Outward symlinks, absolute paths, and parent path traversals (`../`) are refused to prevent arbitrary file reading or writing.
@@ -148,7 +148,7 @@ Executes `scripts/context-audit.py` to evaluate pre-prompt context loading:
 | `thresholds.deescalate_confirm` | `2` | Consecutive lower readings required before tier de-escalates. |
 | `velocity.escalation_rate` | `5` | Burn-rate drop (%/turn over 3 readings) triggering +1 tier escalation. |
 | `dynamic_threshold.log_entries` | `10` | Recent auto-compaction samples averaged for threshold learning. |
-| `dynamic_threshold.fallback` | `16` | Compaction threshold percentage used when no samples exist. |
+| `dynamic_threshold.fallback` | `"auto"` | Compaction point used when no samples exist for this window: 33k tokens below it. |
 | `dynamic_threshold.max_sample_remaining` | `30` | Maximum remaining percentage accepted for auto-compaction samples. |
 | `retention.warnings_log_max_bytes` | `1048576` | Size boundary (1 MB) for rotating `warnings.log` and `compaction-skipped.log`. |
 | `retention.telemetry_max_age_days` | `7` | Retention window in days for pruning old telemetry JSON files on `SessionStart`. |
@@ -164,8 +164,8 @@ Stored in `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state`:
 * `sessions/<id>/raw`: Raw status line JSON payload.
 * `sessions/<id>/effective`: Rebased usage metrics against effective window.
 * `sessions/<id>/level` & `notified`: Escalation flags and current enforced tier.
-* `sessions/<id>/state_saved`: Marker file written by model confirming state save.
-* `sessions/<id>/session-state.md`: Plain-file state fallback when `memory_scratch` is unavailable.
+* `sessions/<id>/state_saved`: Save marker of sessions up to 3.9, honoured once.
+* `sessions/<id>/session-state.md`: The saved state, one file per session.
 * `compaction.log`: Unrotated auto-compaction dataset feeding dynamic threshold.
 * `compaction-skipped.log`: Audit log for manual `/compact` events.
 * `warnings.log`: Historical record of emitted warnings (rotated at 1 MB).
@@ -222,4 +222,4 @@ Stored in `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state`:
 ### For Developers and Model Users
 1. **Leverage `context_budget` for MCP Server Optimization:** Use the MCP `context_budget` tool to evaluate context growth during long sessions. If `system_prompt` dominates usage, consider trimming unused MCP tools or scoping tool definitions per node.
 2. **Execute Static Session Audits:** Run `/context-guard:audit --probe` periodically to measure the pre-prompt token footprint generated by `CLAUDE.md`, active hooks, and MCP tool catalogues.
-3. **Verify Post-Compaction State Saves:** Ensure assistants respond to L2–L4 escalation nudges by executing the marker command (`echo saved > <state dir>/sessions/<session_id>/state_saved`). This marker guarantees that sessions recover gracefully following auto-compaction.
+3. **Verify Post-Compaction State Saves:** Ensure assistants respond to L2–L4 escalation nudges by writing `session-state.md`; no confirm command is needed. The file lets sessions recover gracefully following auto-compaction.

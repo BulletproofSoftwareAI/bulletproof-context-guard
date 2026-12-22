@@ -62,7 +62,7 @@ echo "────────────────────────�
 # the threshold to ~61, firing L4 at 80% remaining.
 echo ""
 echo "Test 1: poisoned log does not cause false L4 at 80% remaining"
-printf '[t] [x] remaining=85\n[t] [x] remaining=90\n[t] [x] remaining=94\n[t] [x] remaining=88\n' > "$COMPACTION_LOG"
+printf '[t] [x] remaining=85 thread=main\n[t] [x] remaining=90 thread=main\n[t] [x] remaining=94 thread=main\n[t] [x] remaining=88 thread=main\n' > "$COMPACTION_LOG"
 rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified" "${SESSION_DIR}/velocity"
 run_statusline "$(make_input 80 200000 1000000)"
 LV=$(level_now)
@@ -75,7 +75,7 @@ fi
 # ── Test 2: clean log + high headroom → L0 ──
 echo ""
 echo "Test 2: clean log, 80% remaining → L0"
-printf '[t] [x] remaining=0\n[t] [x] remaining=14\n[t] [x] remaining=10\n' > "$COMPACTION_LOG"
+printf '[t] [x] remaining=0 thread=main\n[t] [x] remaining=14 thread=main\n[t] [x] remaining=10 thread=main\n' > "$COMPACTION_LOG"
 rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified" "${SESSION_DIR}/velocity"
 run_statusline "$(make_input 80 200000 1000000)"
 LV=$(level_now)
@@ -100,7 +100,7 @@ fi
 # ── Test 4: mid-range usage → a sane mid tier (not L0, not L4) ──
 echo ""
 echo "Test 4: 25% remaining → escalates but not EMERGENCY"
-printf '[t] [x] remaining=0\n[t] [x] remaining=14\n[t] [x] remaining=10\n' > "$COMPACTION_LOG"
+printf '[t] [x] remaining=0 thread=main\n[t] [x] remaining=14 thread=main\n[t] [x] remaining=10 thread=main\n' > "$COMPACTION_LOG"
 rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified" "${SESSION_DIR}/velocity"
 run_statusline "$(make_input 25 750000 1000000)"
 LV=$(level_now)

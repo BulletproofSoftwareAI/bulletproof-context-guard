@@ -14,7 +14,7 @@ All tunables are under the `configuration` key and are read live via `jq` by
 ```json
 {
   "configuration": {
-    "dynamic_threshold": { "log_entries": 10, "fallback": 16, "max_sample_remaining": 30 },
+    "dynamic_threshold": { "log_entries": 10, "fallback": "auto", "max_sample_remaining": 30 },
     "thresholds":        { "level_1_distance": 30, "level_2_distance": 15, "level_3_distance": 7, "level_4_distance": 3, "deescalate_confirm": 2 },
     "velocity":          { "escalation_rate": 5 },
     "retention":         { "warnings_log_max_bytes": 1048576, "telemetry_max_age_days": 7 }
@@ -30,8 +30,8 @@ All tunables are under the `configuration` key and are read live via `jq` by
 | `thresholds.level_4_distance` | 3 | L4 (CRITICAL) threshold. |
 | `velocity.escalation_rate` | 5 | Burn rate (remaining-% drop/turn, over a fixed window of the last 3 readings) that bumps the tier up by one. |
 | `dynamic_threshold.log_entries` | 10 | How many recent `compaction.log` samples are averaged into the threshold. |
-| `dynamic_threshold.fallback` | 16 | Threshold used when there is no usable `compaction.log` data. |
-| `dynamic_threshold.max_sample_remaining` | 30 | Samples with remaining-% above this are rejected (and the computed threshold is clamped to it). Rejects manual/early `/compact` events. |
+| `dynamic_threshold.fallback` | `"auto"` | Threshold used when `compaction.log` has no sample for this window size: 33k tokens below the window, or a fixed percentage. |
+| `dynamic_threshold.max_sample_remaining` | 30 | Highest remaining-% that counts when samples are averaged. With `fallback: "auto"` the limit is raised to 2 points above the computed point where that is higher (windows under about 120K). It also decides whether a compaction is logged when Claude Code does not say if it was automatic. |
 | `thresholds.deescalate_confirm` | 2 | Consecutive lower readings before the enforced tier falls. |
 | `retention.warnings_log_max_bytes` | 1048576 | Rotation size for `warnings.log` and `compaction-skipped.log`. |
 | `retention.telemetry_max_age_days` | 7 | Telemetry JSON older than this is pruned on `SessionStart`. |
@@ -42,9 +42,11 @@ Environment variables (state location, audit config) are in
 ## The dynamic compaction threshold
 
 The compaction point is not assumed; it is learned. `pre_compact.sh` appends
-`remaining=<pct>` to `compaction.log` **only** when the sample is a plausible
-auto-compaction (`remaining <= max_sample_remaining`). `statusline.sh` averages the last
-`log_entries` of those samples and clamps the result to `max_sample_remaining`. This is
+`remaining=<pct> … thread=main` to `compaction.log` for every compaction of the main thread
+that Claude Code reports as automatic (`trigger`), and never for a manual one. Without that
+field it logs only `remaining <= max_sample_remaining`. `statusline.sh` takes the last
+`log_entries` tagged samples of the current window size, averages those within the limit
+and clamps the result to the limit. This is
 the fix for the "poisoning" failure mode: a manual `/compact` at, say, 94% remaining would
 otherwise drag the threshold up and cause spurious L3/L4 escalations at high headroom.
 Those events are instead routed to `compaction-skipped.log` for visibility.
@@ -67,18 +69,24 @@ Before 3.8.0 this was `<plugin root>/state`; see
 | `sessions/<id>/notified` | statusline | Current enforced tier (can fall, see `deescalate_confirm`). |
 | `sessions/<id>/deesc` | statusline | Pending de-escalation counter. |
 | `sessions/<id>/velocity` | statusline | Up to 3 recent remaining-% samples for burn-rate. |
-| `sessions/<id>/state_saved` | assistant (via `echo saved > …`) | Confirms a state save; drives good vs. degraded post-compaction recovery. |
-| `sessions/<id>/session-state.md` | assistant | Plain-file state save when no `memory_scratch` tool is available. |
-| `compaction.log` | pre_compact | Auto-compaction samples feeding the dynamic threshold (never rotated). |
+| `sessions/<id>/state_saved` | sessions up to 3.9 | Old save marker; honoured once after the next compaction, then removed. |
+| `sessions/<id>/format-3.10` | hooks | The session's files follow the 3.10 layout. |
+| `sessions/<id>/saved_call` | warn | Tool-call number at which the state was last written. |
+| `sessions/<id>/calls` | warn | One byte per main-thread tool call since the last compaction. |
+| `sessions/<id>/l4_call`, `l4_reminded` | warn | When L4 was announced, and that its one reminder was sent. |
+| `sessions/<id>/session-state.md` | assistant | The state of the current compaction cycle. At compaction it becomes `session-state.resume.md`, which the resume message names; the one before that is kept as `session-state.prev.md`. |
+| `compaction.log` | pre_compact | Auto-compaction samples of the main thread (`thread=main`) feeding the dynamic threshold (never rotated). |
 | `compaction-skipped.log` | pre_compact | Manual/early `/compact` events (audit only, non-poisoning). |
-| `warnings.log` | warn | Every warning: `[ts] [session] tier=N trigger=… model=…`. |
+| `warnings.log` | all hooks | Every message: `[ts] [session] tier=N trigger=… chars=… call=… ctx=… model=…`, and each compaction with `saved=yes\|no`. The audit reads it for the guard's own cost. |
 | `telemetry/<id>.json` | MCP server | `context_budget` telemetry event. |
 | `telemetry/<id>-warning.json` | warn | `context_warning` telemetry event. |
 | `telemetry/velocity.json` | `velocity.py` | Standalone velocity computation output. |
 | `telemetry/thresholds.json` | `thresholds.py` | Standalone adaptive-threshold output. |
 | `.migrated-from-plugin-root` | session_start / statusline | Records the one-time legacy-state copy: the directory copied (the most recently active candidate) and each older one skipped. |
 
-Session directories older than 24h are auto-pruned on `SessionStart`; `warnings.log`,
+Session directories without a file touched in the last 24h are pruned on `SessionStart`; one
+that holds a saved state is kept for 14 days. Lines in `compaction.log` without `thread=main`
+(versions before 3.10, which mixed in subagent compactions) are ignored. `warnings.log`,
 `compaction-skipped.log` and telemetry are bounded by the `retention` settings. The whole
 tree is safe to delete; it is rebuilt on the next session.
 
@@ -131,15 +139,18 @@ bash tests/run_tests.sh
 ```
 
 Each suite runs in its own temporary state directory, so the tests never touch real
-state. Ten suites run:
+state. Twelve suites run:
 
 - `test_pipeline.sh` — end-to-end lifecycle (all tiers, velocity, logging, compaction,
   recovery, token precision).
 - `test_threshold_calibration.sh` — the dynamic-threshold poisoning fix, and the
   `autoCompactWindow` lookup under `CLAUDE_CONFIG_DIR`.
-- `test_warn_l4.sh` — L3/L4 announcements, advisory-only L4, `Agent`/`Task` dispatch
-  warning, the `session-state.md` fallback, no stop/restart language at any tier, and
-  configured distances quoted in the text.
+- `test_warn_l4.sh` — L3/L4 announcements, advisory-only L4 with a single reminder, the
+  state file named at L2–L4, no stop/restart language at any tier, and configured
+  distances quoted in the text.
+- `test_token_cost.sh` — each level announces once, one save request per compaction,
+  silence once saved and inside subagents, one state per session, text length, and the
+  audit's own-cost figures.
 - `test_deescalation.sh` — tier hysteresis and silent de-escalation.
 - `test_retention.sh` — log rotation and telemetry pruning (`compaction.log` exempt).
 - `test_manifest.sh` — version agreement across `plugin.json`, the loader manifest,
@@ -152,6 +163,8 @@ state. Ten suites run:
   and the standalone helpers' exit-0 contract.
 - `test_usage_meter.sh` — the status line's subscription usage meter: bars, colour
   thresholds, reset labels, absent `rate_limits`, and both opt-outs.
+- `test_window.sh` — the window and compaction point: default, settings, `/autocompact`,
+  older Claude Code, samples per window size, and untagged samples ignored.
 - `test_audit.sh` — the optional audit's defaults, config handling and opt-in probe.
 
 CI (`.github/workflows/ci.yml`) runs `bash tests/run_tests.sh` and, in warn-only mode,
@@ -163,9 +176,9 @@ CI (`.github/workflows/ci.yml`) runs `bash tests/run_tests.sh` and, in warn-only
 |---------|--------------|-----|
 | Status line shows `⟳ --` and stays there | No context telemetry yet, or `jq` missing. | Confirm `jq` is installed; telemetry appears after the first API call. |
 | No tier warnings ever fire | Status-line sensor not wired. | Register `scripts/statusline.sh` as the Claude Code status line (see INSTALL). |
-| Spurious L3/L4 at high headroom | `compaction.log` poisoned by manual `/compact` samples. | Confirm `max_sample_remaining` is set; inspect `compaction-skipped.log`; delete `<state dir>/compaction.log` to reset. |
+| Spurious L3/L4 at high headroom | `compaction.log` poisoned by manual `/compact` samples. | Check that recent lines carry `thread=main`; inspect `compaction-skipped.log`; delete `<state dir>/compaction.log` to reset. |
 | `context_budget` returns `No active session found` | No `<state dir>/sessions/*/raw` exists yet, or the status line and MCP server see different state dirs. | Start a session with the status line wired; if you set `CONTEXT_GUARD_STATE_DIR`, export it where Claude Code starts so every component sees it. |
-| Post-compaction resume shows "degraded" warning | `state_saved` marker was never written. | Ensure the assistant runs the `echo saved > …/state_saved` command the warning gives it. |
+| Post-compaction message says no state was saved | `session-state.md` was not written after the previous compaction. | Nothing to repair; the session continues from the summary. Check that the assistant may write to the state directory. |
 | Learned threshold reset after an update (pre-3.8) | State lived inside the versioned plugin directory. | Update to 3.8.0+; the first session copies the old state across. |
 
 ---

@@ -14,26 +14,28 @@ cg_migrate_legacy_state
 mkdir -p "$STATE_DIR"
 
 INPUT=$(cat)
+# A subagent that was compacted resumes from its own summary; the saved state
+# belongs to the main thread and must stay in place for it.
+if cg_in_subagent "$INPUT"; then exit 0; fi
 
 # ── Extract session_id for per-session state isolation ──
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
 SESSION_ID=${SESSION_ID:-unknown}
 SESSION_ID=$(echo "$SESSION_ID" | tr -cd 'a-zA-Z0-9_-')
+SESSION_ID=${SESSION_ID:-unknown}
 SESSION_DIR="${STATE_DIR}/sessions/${SESSION_ID}"
 mkdir -p "$SESSION_DIR"
+
+cg_adopt_session "$SESSION_DIR"
 
 # ── Detect source before cleanup (compact check needs state_saved) ──
 SOURCE=$(echo "$INPUT" | jq -r '.source // "startup"' 2>/dev/null)
 SOURCE=${SOURCE:-startup}
 
 # ── Clean escalation state files ──
-# On a compact resume there is nothing left to clean: PreCompact already removed
-# level/notified/velocity/deesc, and the tier is re-derived by the next status
-# line render. On a fresh startup clear any leftovers here.
-if [ "$SOURCE" != "compact" ]; then
-    rm -f "${SESSION_DIR}/level"
-    rm -f "${SESSION_DIR}/notified"
-fi
+# Also after a compaction: a status line render with the old figures may have
+# come between PreCompact and here. The next render derives the tier again.
+rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified" "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded" "${SESSION_DIR}/saved_call"
 # Always clean velocity on compact (velocity samples are invalid after compaction)
 rm -f "${SESSION_DIR}/velocity"
 # A pending de-escalation is measured against pre-compaction readings; those are
@@ -47,8 +49,13 @@ rm -f "${STATE_DIR}/velocity"
 rm -f "${STATE_DIR}/raw"
 
 # ── Auto-clean stale session dirs (>24h old) ──
+# Kept: a directory with any file touched in the last 24h (the directory time
+# alone does not show use), and a saved state for 14 days, for a session that is
+# left open over a weekend.
 if [ -d "${STATE_DIR}/sessions" ]; then
-    find "${STATE_DIR}/sessions" -maxdepth 1 -type d -mmin +1440 -not -path "${STATE_DIR}/sessions" -exec rm -rf {} \; 2>/dev/null
+    find "${STATE_DIR}/sessions" -maxdepth 1 -type d -mmin +1440 -not -path "${STATE_DIR}/sessions" -not -path "$SESSION_DIR" \
+        ! -exec sh -c '[ -n "$(find "$1" -type f \( -mmin -1440 -o -name "session-state*.md" -mtime -14 \) 2>/dev/null | head -1)" ]' sh {} \; \
+        -exec rm -rf {} \; 2>/dev/null
 fi
 
 # ── Retention: warnings.log and telemetry grew without bound ──
@@ -95,7 +102,8 @@ fi
 # defines as "Display a message to the user" — the model never received the
 # resume directive, so post-compaction recovery silently did nothing.
 # systemMessage is kept so the user still sees that recovery kicked in.
-emit_resume() { # $1 = message
+emit_resume() { # $1 = message, $2 = trigger
+    cg_log "$SESSION_ID" "$SESSION_DIR" 0 "$2" "${#1}" ""
     jq -cn --arg m "$1" '{
         systemMessage: $m,
         hookSpecificOutput: {
@@ -107,17 +115,33 @@ emit_resume() { # $1 = message
 
 # ── Post-compaction resume ──
 if [ "$SOURCE" = "compact" ]; then
-    if [ -f "${SESSION_DIR}/state_saved" ]; then
-        # Good recovery — state was confirmed saved
-        rm -f "${SESSION_DIR}/state_saved"
-        emit_resume "SESSION RESUMED AFTER COMPACTION. You previously saved investigation state before compacting. IMMEDIATELY: (1) Use memory_scratch(operation='read', key='session-state') to retrieve your saved progress — if memory_scratch is unavailable, read the fallback file ${SESSION_DIR}/session-state.md instead. (2) Briefly tell the user what you were working on and where you left off. (3) Resume the task from where you stopped. Do NOT ask the user to re-explain — your saved state has everything."
+    # Normally PreCompact has closed the cycle; if it did not run, do it here.
+    [ -s "${SESSION_DIR}/session-state.md" ] && cg_close_cycle "$SESSION_DIR"
+    WHERE=""
+    if [ -s "${SESSION_DIR}/session-state.resume.md" ]; then
+        WHERE="Read ${SESSION_DIR}/session-state.resume.md first"
+        : > "${SESSION_DIR}/resumed"
+    elif [ -f "${SESSION_DIR}/state_saved" ]; then
+        # Saved up to 3.9 under one memory_scratch key that all sessions shared.
+        # Read once; the marker is gone afterwards.
+        WHERE="Your state was saved with memory_scratch, key session-state; read it first and ignore it if it is about another session's task"
+        [ -s "${SESSION_DIR}/session-state.prev.md" ] && WHERE="${WHERE} (if it is not there: ${SESSION_DIR}/session-state.prev.md)"
+    fi
+    rm -f "${SESSION_DIR}/state_saved"
+    if [ -n "$WHERE" ]; then
+        emit_resume "Context was compacted. ${WHERE}; where it differs from the summary, the summary is newer. Then continue the task where you left off. Do not ask the user to explain it again." resume
     else
-        # Degraded recovery — state_saved was never confirmed
-        emit_resume "SESSION RESUMED AFTER COMPACTION — WARNING: State save was NOT confirmed before compaction. Recovery may be incomplete. IMMEDIATELY: (1) Try memory_scratch(operation='read', key='session-state') anyway — or read the fallback file ${SESSION_DIR}/session-state.md if it exists; the save may have happened without confirmation. (2) If nothing found and a memory search tool is available, search it for recent session context. (3) Ask the user: 'I just resumed after compaction but my saved state may be incomplete. Can you remind me what we were working on and where we left off?' (4) Do NOT pretend you remember — be honest about the gap."
+        OLDER=""
+        [ -s "${SESSION_DIR}/session-state.prev.md" ] && OLDER=" An older state, from before an earlier compaction, is in ${SESSION_DIR}/session-state.prev.md."
+        emit_resume "Context was compacted and no state was saved before it. Continue from the summary.${OLDER} Do not guess what is missing: look it up, and ask the user only for what you cannot find." resume-unsaved
     fi
 else
     # Fresh session — clean state_saved (only for non-compact starts)
     rm -f "${SESSION_DIR}/state_saved"
+    # /clear starts over: the state of the conversation before it is not this one's.
+    if [ "$SOURCE" = "clear" ] && [ -s "${SESSION_DIR}/session-state.md" ]; then
+        mv -f "${SESSION_DIR}/session-state.md" "${SESSION_DIR}/session-state.prev.md"
+    fi
 fi
 
 exit 0
