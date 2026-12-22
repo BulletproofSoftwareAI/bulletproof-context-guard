@@ -14,6 +14,9 @@ cg_migrate_legacy_state
 mkdir -p "$STATE_DIR"
 
 INPUT=$(cat)
+# A subagent that was compacted resumes from its own summary; the saved state
+# belongs to the main thread and must stay in place for it.
+if cg_in_subagent "$INPUT"; then exit 0; fi
 
 # ── Extract session_id for per-session state isolation ──
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
@@ -33,6 +36,7 @@ SOURCE=${SOURCE:-startup}
 if [ "$SOURCE" != "compact" ]; then
     rm -f "${SESSION_DIR}/level"
     rm -f "${SESSION_DIR}/notified"
+    rm -f "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded"
 fi
 # Always clean velocity on compact (velocity samples are invalid after compaction)
 rm -f "${SESSION_DIR}/velocity"
@@ -95,7 +99,8 @@ fi
 # defines as "Display a message to the user" — the model never received the
 # resume directive, so post-compaction recovery silently did nothing.
 # systemMessage is kept so the user still sees that recovery kicked in.
-emit_resume() { # $1 = message
+emit_resume() { # $1 = message, $2 = trigger
+    cg_log "$SESSION_ID" "$SESSION_DIR" 0 "$2" "${#1}" ""
     jq -cn --arg m "$1" '{
         systemMessage: $m,
         hookSpecificOutput: {
@@ -107,13 +112,23 @@ emit_resume() { # $1 = message
 
 # ── Post-compaction resume ──
 if [ "$SOURCE" = "compact" ]; then
-    if [ -f "${SESSION_DIR}/state_saved" ]; then
-        # Good recovery — state was confirmed saved
+    STATE_FILE="${SESSION_DIR}/session-state.md"
+    if cg_state_saved "$SESSION_DIR"; then
+        if [ -s "$STATE_FILE" ]; then
+            WHERE="Read ${STATE_FILE} first"
+        else
+            # Saved under the pre-3.10 scheme: one memory_scratch key that all
+            # sessions shared. Read once; the marker is gone afterwards.
+            WHERE="Your state was saved with memory_scratch, key session-state; read it first and ignore it if it is about another session's task"
+        fi
         rm -f "${SESSION_DIR}/state_saved"
-        emit_resume "SESSION RESUMED AFTER COMPACTION. You previously saved investigation state before compacting. IMMEDIATELY: (1) Use memory_scratch(operation='read', key='session-state') to retrieve your saved progress — if memory_scratch is unavailable, read the fallback file ${SESSION_DIR}/session-state.md instead. (2) Briefly tell the user what you were working on and where you left off. (3) Resume the task from where you stopped. Do NOT ask the user to re-explain — your saved state has everything."
+        emit_resume "Context was compacted. ${WHERE}, then continue the task where you left off. Do not ask the user to explain it again." resume
     else
-        # Degraded recovery — state_saved was never confirmed
-        emit_resume "SESSION RESUMED AFTER COMPACTION — WARNING: State save was NOT confirmed before compaction. Recovery may be incomplete. IMMEDIATELY: (1) Try memory_scratch(operation='read', key='session-state') anyway — or read the fallback file ${SESSION_DIR}/session-state.md if it exists; the save may have happened without confirmation. (2) If nothing found and a memory search tool is available, search it for recent session context. (3) Ask the user: 'I just resumed after compaction but my saved state may be incomplete. Can you remind me what we were working on and where we left off?' (4) Do NOT pretend you remember — be honest about the gap."
+        OLDER=""
+        for F in "$STATE_FILE" "${SESSION_DIR}/session-state.prev.md"; do
+            [ -s "$F" ] && OLDER=" An older state, from before an earlier compaction, is in ${F}." && break
+        done
+        emit_resume "Context was compacted and no state was saved before it. Continue from the summary.${OLDER} Do not guess what is missing: look it up, and ask the user only for what you cannot find." resume-unsaved
     fi
 else
     # Fresh session — clean state_saved (only for non-compact starts)

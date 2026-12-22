@@ -70,10 +70,46 @@ Note that `plugin.json` sits inside the installed plugin, so a plugin update rep
 edits made there. If you change thresholds, keep a note of your values and re-apply them
 after updating.
 
+## Compacting earlier (opt-in)
+
+Every model call re-reads the whole context, so where compaction happens decides far more
+tokens than anything this plugin says. context-guard does not change that point. To compact
+earlier, set Claude Code's own setting in `~/.claude/settings.json`; the status line and all
+tiers follow it:
+
+```json
+{ "autoCompactWindow": 235000 }
+```
+
+Compaction starts a little below the window (about 467k was measured with a 500k window),
+so 235000 compacts at roughly 200k. The minimum is 100000; remove the key to go back.
+
+Simulated on the recorded calls of 195 main sessions (78,100 calls), against compaction at
+467k. "Price" weights cache reads 0.1, cache writes 1.25 and output 5. The range is an
+optimistic case (6k-token summary) to a pessimistic one (12k-token summary and 10 extra
+calls after each compaction):
+
+| Compaction at | All tokens | Price-weighted | Compactions |
+|---:|---:|---:|---:|
+| 300k | -25 to -28% | -18 to -22% | about 2× |
+| **200k** | **-39 to -46%** | **-26 to -34%** | about 4-5× |
+| 150k | -42 to -54% | -22 to -36% | about 8-11× |
+| 100k | -33 to -61% | +9 to -24% | about 22-31× |
+
+200k is the suggested value: below it the price gain stops while compactions multiply.
+Limits: a simulation from one user's sessions; what is lost in quality when a session is
+summarized more often was **not** measured. A window set per model with `/autocompact`, or
+for one launch with `--autocompact`, is not read by the status line, so its tiers would be
+measured against the wrong window; use the setting above or
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+
 ## Static audit
 
 `/context-guard:audit` (or `python3 <plugin>/scripts/context-audit.py`) reports what every
 session loads before the first prompt. It is read-only apart from the report it writes.
+The section "What context-guard itself cost" is computed from the plugin's own log,
+without a model call: messages and state saves, their tokens once, and an upper bound for
+re-reading them until the next compaction (3.5 characters per token).
 All settings are optional; with no config file it measures `CLAUDE.md`, the skill and
 agent listings and hooks, and skips the two optional sections.
 

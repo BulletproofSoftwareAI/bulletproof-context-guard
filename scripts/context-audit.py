@@ -242,6 +242,81 @@ def read_usage(usage_log, window_days):
     return used, events
 
 
+def state_dir():
+    """Same rule as hooks/state_dir.py."""
+    return os.path.expanduser(os.environ.get("CONTEXT_GUARD_STATE_DIR", "").strip()
+                              or f"{CLAUDE}/context-guard/state")
+
+
+def guard_cost(window_days):
+    """What the guard itself cost, from its own log. No model call.
+
+    A message is paid for once when it arrives and again with every later call
+    until the next compaction. The log holds the main thread's tool-call number
+    of each message; tool calls sent in parallel share one model call, so the
+    re-read figure is an upper bound."""
+    cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - window_days * 86400))
+    base = state_dir()
+    r = Counter()
+    open_msgs = {}   # session -> [(chars, call)] since its last compaction
+    ask_ctx = {}     # session -> context size when the guard last spoke
+    pat = re.compile(r"^\[([^\]]+)\] \[([^\]]*)\] tier=\d+ trigger=(\S+) chars=(\d+) call=(\d+)(.*)$")
+    for name in ("warnings.log.1", "warnings.log"):
+        try:
+            with open(os.path.join(base, name), errors="replace") as f:
+                rows = f.readlines()
+        except OSError:
+            continue
+        for row in rows:
+            m = pat.match(row.rstrip("\n"))
+            if not m:
+                r["old"] += row.startswith("[") and row[1:20] >= cutoff
+                continue
+            ts, sid, trigger, chars, call, rest = m.groups()
+            if ts < cutoff:
+                continue
+            chars, call = int(chars), int(call)
+            if trigger == "compaction":
+                for c, at in open_msgs.pop(sid, []):
+                    r["reread"] += c * max(0, call - at)
+                r["compactions"] += 1
+                if "saved=yes" in rest:
+                    r["saves"] += 1
+                    r["save_ctx"] += ask_ctx.get(sid, 0)
+                    n = re.search(r"state_chars=(\d+)", rest)
+                    r["save_chars"] += int(n.group(1)) if n else 0
+                ask_ctx.pop(sid, None)
+            else:
+                r["messages"] += 1
+                r["chars"] += chars
+                open_msgs.setdefault(sid, []).append((chars, call))
+                n = re.search(r"\bctx=(\d+)", rest)
+                if n:
+                    ask_ctx[sid] = int(n.group(1))
+    for sid, msgs in open_msgs.items():
+        try:
+            now = os.path.getsize(os.path.join(base, "sessions", sid, "calls"))
+        except OSError:
+            continue
+        for c, at in msgs:
+            r["reread"] += c * max(0, now - at)
+    return r
+
+
+def guard_cost_lines(window_days):
+    r = guard_cost(window_days)
+    tok = lambda chars: f"~{int(chars / CHARS_PER_TOKEN):,}"
+    lines = [f"## What context-guard itself cost ({window_days} days)", "",
+             f"- Messages: {r['messages']} ({tok(r['chars'])} tokens once, "
+             f"re-read at most {tok(r['reread'])} tokens until the next compaction)",
+             f"- State saves: {r['saves']} in {r['compactions']} compactions "
+             f"({tok(r['save_chars'])} tokens written; a save sent on its own instead of with "
+             f"other tool calls also re-reads the context, at most ~{r['save_ctx']:,} tokens in all)"]
+    if r["old"]:
+        lines.append(f"- {r['old']} log lines from versions before 3.10 carry no size and are not counted")
+    return lines + [""]
+
+
 def tilde(p):
     return p.replace(HOME, "~", 1) if p.startswith(HOME) else p
 
@@ -340,6 +415,9 @@ def main(argv):
             lines.append(f"- Dormant by choice (settings.json disabledMcpjsonServers; "
                          f"remove to re-enable): {', '.join(dormant)}")
         lines.append("")
+
+    # 3c. the guard's own cost
+    lines += guard_cost_lines(window)
 
     # 4. dead-weight diff: installed vs used (only with a usage log configured)
     active = {os.path.basename(os.path.dirname(p)) for p in skill_paths}

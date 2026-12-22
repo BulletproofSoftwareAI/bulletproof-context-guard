@@ -34,13 +34,14 @@ distances (configurable in `plugin.json`):
 | Tier | Label | Fires when distance ≤ | Guidance injected |
 |------|-------|----------------------|-------------------|
 | L1 | LOW | 30% | Optimize usage — delegate to subagents, use `offset`/`limit` on Read, cap Grep results, summarize instead of quoting. |
-| L2 | MEDIUM | 15% | Silently save session state (`memory_scratch`, or a `session-state.md` file); summarize; keep working. |
-| L3 | HIGH | 7% | Save final state with exact resume steps; keep working — compaction is the designed handoff. |
-| L4 | CRITICAL | 3% | Compaction imminent and expected — save state if not yet saved, carry on; a persistent reminder on every tool call. |
+| L2 | MEDIUM | 15% | Write the session state to `session-state.md`, along with other tool calls; keep working. |
+| L3 | HIGH | 7% | State saved: just keep working. Not saved: the same request again. |
+| L4 | CRITICAL | 3% | As L3; if the state is still not saved after 5 more tool calls, one reminder. |
 
-Each tier fires **once** per escalation (one-shot) to avoid flooding the UI. Only L4 is
-persistent: it re-emits on every tool use, and a subagent dispatch (`Agent`, or `Task` on
-older builds) gets a warning to keep the subagent's return small. Through v3.6 L4
+Each tier fires **once** per escalation, then the hook is silent. Every text it adds is
+re-read by every later call until the next compaction, so texts are short and nothing is
+said once the state is saved. Subagents get no messages: the tiers describe the main
+thread's window. Up to 3.9 L4 repeated its reminder on every tool call. Through v3.6 L4
 hard-blocked subagent dispatch and L2–L4 told the model to stop; v3.7 removed both
 because the model ended sessions before auto-compaction could run. The tier also falls
 again (after `deescalate_confirm` lower readings) when usage drops without a compaction.
@@ -63,9 +64,9 @@ again (after `deescalate_confirm` lower readings) when usage drops without a com
   operation does not cause a false escalation.
 
 - **Compaction recovery.** A `PreCompact` hook records the compaction event; the next
-  `SessionStart` detects the `compact` source and branches on whether a
-  `state_saved` marker was written — injecting a "good recovery" or a "degraded recovery"
-  resume message.
+  `SessionStart` detects the `compact` source and branches on whether
+  the state was saved in this compaction cycle: it points at the saved file, or says that
+  nothing was saved. Each session has its own file.
 
 - **Telemetry for downstream consumers.** Both the MCP server and the warning hook emit
   structured JSON telemetry events under `<state dir>/telemetry/` (a `context_budget` event and
@@ -80,7 +81,7 @@ again (after `deescalate_confirm` lower readings) when usage drops without a com
 | `.claude-plugin/marketplace.json` | Marketplace descriptor. |
 | `hooks/hooks.json` | Registers the `SessionStart`, `PreToolUse`, and `PreCompact` hooks. |
 | `hooks/session_start.sh` | Session bootstrap + post-compaction recovery branching. |
-| `hooks/warn.sh` | PreToolUse tier announcements + L4 persistent reminder and subagent-dispatch warning (advisory only). |
+| `hooks/warn.sh` | PreToolUse tier announcements and one reminder at L4 while the state is not saved (advisory only). |
 | `hooks/state_dir.sh` / `hooks/state_dir.py` | Shared state-directory resolution and one-time legacy migration. |
 | `hooks/pre_compact.sh` | PreCompact event logging (feeds the dynamic threshold). |
 | `hooks/thresholds.py` | Standalone adaptive-threshold calculator (writes `telemetry/thresholds.json`). |
@@ -89,7 +90,7 @@ again (after `deescalate_confirm` lower readings) when usage drops without a com
 | `mcp/server.py` | MCP stdio server exposing the `context_budget` tool. |
 | `scripts/context-audit.py` / `commands/audit.md` | Optional static session-load audit and its `/context-guard:audit` command. |
 | `.mcp.json` | MCP bundle descriptor. |
-| `tests/` | Bash test suites (pipeline, threshold calibration, L4 behaviour, de-escalation, retention, manifests, MCP server incl. path containment, state dir, audit). |
+| `tests/` | Bash test suites (pipeline, threshold calibration, L4 behaviour, de-escalation, retention, token cost, manifests, MCP server incl. path containment, state dir, audit). |
 
 ## What this repo is NOT
 

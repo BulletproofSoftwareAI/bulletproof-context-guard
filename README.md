@@ -35,12 +35,11 @@ reports prompt-cache behaviour, and escalates through four warning tiers as the 
   the tier can fall again when usage drops. Warnings are injected into the **model's**
   context (`hookSpecificOutput.additionalContext`) as well as shown to you.
 - **Compaction-friendly by design** — every tier tells the model to save state and keep
-  working *into* auto-compaction; nothing is refused. At L4 a subagent dispatch (the
-  `Agent` tool, `Task` on older builds) gets a warning to keep the subagent's return small,
-  not a block.
+  working *into* auto-compaction; nothing is refused.
+- **Cheap by design** — each level speaks once, the save is asked for once per compaction,
+  and subagents hear nothing. `/context-guard:audit` shows what the guard itself cost.
 - **Compaction recovery** — state-save verification and post-compaction resume. State is
-  saved with a `memory_scratch` tool if you have one, or to a plain `session-state.md`
-  file in the session's state directory if you do not.
+  saved to a plain `session-state.md` file in the session's own state directory.
 - **Static session-load audit (optional)** — `/context-guard:audit` measures what every
   session loads before the first prompt: `CLAUDE.md`, the skill and agent listings, hooks
   and, opt-in, the MCP tool catalogue. See [CONFIGURATION](docs/CONFIGURATION.md#static-audit).

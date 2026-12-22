@@ -606,11 +606,11 @@ def determine_escalation_tier(remaining_pct, config):
 
     # v3.7 wording: every tier says keep working. Auto-compaction is the designed
     # handoff, and stop/wind-down instructions ended sessions before it fired.
-    save = "memory_scratch key 'session-state', or <state dir>/sessions/<id>/session-state.md if memory_scratch is unavailable"
+    save = "write <state dir>/sessions/<id>/session-state.md"
     if distance <= config["level_4_distance"]:
         return {"tier": 4, "label": "CRITICAL", "distance_to_compaction": distance, "action": f"Auto-compaction is imminent and expected: save state now if not yet saved ({save}), then continue working - compaction is the handoff"}
     elif distance <= config["level_3_distance"]:
-        return {"tier": 3, "label": "HIGH", "distance_to_compaction": distance, "action": f"Save final state ({save}), then continue working - auto-compaction handles the handoff"}
+        return {"tier": 3, "label": "HIGH", "distance_to_compaction": distance, "action": f"Save state if not yet saved ({save}), then continue working - auto-compaction handles the handoff"}
     elif distance <= config["level_2_distance"]:
         return {"tier": 2, "label": "MEDIUM", "distance_to_compaction": distance, "action": f"Save state ({save}), summarize outputs, continue working"}
     elif distance <= config["level_1_distance"]:

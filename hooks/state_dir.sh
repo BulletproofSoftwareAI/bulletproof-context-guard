@@ -90,3 +90,36 @@ cg_migrate_legacy_state() {
         printf 'no legacy state found (checked %s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$marker"
     fi
 }
+
+# ── Shared by warn.sh, pre_compact.sh and session_start.sh ──
+
+# Hook input carries agent_id only when the hook fires inside a subagent (or an
+# in-process teammate). Levels, state and compaction samples describe the MAIN
+# thread's window, so every hook stays silent and writes nothing there.
+cg_in_subagent() { # $1 = hook input JSON
+    printf '%s' "$1" | jq -e '(.agent_id // "") != ""' >/dev/null 2>&1
+}
+
+# Is the state of the current compaction cycle saved? True when session-state.md
+# is non-empty and was written after the last compaction (`cycle`), or when the
+# `state_saved` marker exists. The file is the proof; no confirm step is needed.
+cg_state_saved() { # $1 = session dir
+    [ -f "$1/state_saved" ] && return 0
+    [ -s "$1/session-state.md" ] || return 1
+    [ ! -e "$1/cycle" ] || [ "$1/session-state.md" -nt "$1/cycle" ]
+}
+
+# Tool calls of the main thread since the last compaction (one byte per call).
+cg_calls() { # $1 = session dir
+    local n=0
+    [ -f "$1/calls" ] && n=$(wc -c < "$1/calls" 2>/dev/null | tr -d ' ')
+    echo "${n:-0}"
+}
+
+# One line per message. chars and call let the audit work out what the guard
+# itself costs: the text once, and again with every later call until compaction.
+cg_log() { # $1 session id, $2 session dir, $3 tier, $4 trigger, $5 chars, $6 extra fields
+    printf '[%s] [%s] tier=%s trigger=%s chars=%s call=%s %s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$3" "$4" "$5" "$(cg_calls "$2")" "$6" \
+        >> "${STATE_DIR}/warnings.log"
+}

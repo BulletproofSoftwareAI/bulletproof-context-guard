@@ -1,51 +1,17 @@
 #!/bin/bash
-# Context Guard v3.7 — PreToolUse Warnings (compaction-friendly)
-# 4-tier actionable warnings calibrated to auto-compaction threshold.
-# L1-L3 fire ONCE per escalation. L4 additionally emits a persistent reminder
-# on every other tool use.
+# Context Guard — PreToolUse warnings (compaction-friendly, advisory only)
 #
-# v3.7 — THE GUARD WAS PREVENTING THE COMPACTION IT MEASURES AGAINST.
-# L2 said "pause for user input", L3 said "then stop / suggest continuing in a
-# new session", L4 said "do NOT start anything new / then stop" and hard-DENIED
-# Task dispatch. The model complied, the session ended, and auto-compaction never
-# got the chance to fire: warnings.log showed many sessions reaching L3/L4 while
-# compaction.log recorded only a handful of compactions over the same period. In
-# use this looked like "autocompact never happens, I just get told to start a
-# new session" — and diagnosing it from compaction.log alone hides the cause,
-# because that log undercounts by construction.
-# Every tier now says CONTINUE WORKING. Compaction is the designed handoff:
-# session_start.sh already detects source=compact and replays the memory_scratch
-# 'session-state' key, so running INTO compaction loses nothing. The state-save
-# instructions are kept precisely because they are what makes that handoff good.
-# The L4 Task deny is relaxed to a warning — denying delegation at the moment
-# delegation best conserves context was backwards once compaction became welcome.
+# Each level announces ONCE when the session climbs into it, then stays silent.
+# The state save is asked for once per compaction cycle, at the first level from
+# L2 up that finds nothing saved. At L4, if there is still no save after
+# REMIND_AFTER more calls, one reminder follows. Nothing after the state is saved.
+# Every text is re-read by every later call until compaction, so texts are short;
+# docs/HOW-TO-USE.md has the long version.
 #
-# v3.1 fix: the NEW-ESCALATION announcement now runs BEFORE the silence gate, so
-# L3/L4 are no longer swallowed (the v3.0 regression: warnings.log held only
-# tier=1/tier=2 because `notified >= 3` returned early before the level flag was read).
-#
-# v3.2 fix — THE WARNINGS NEVER REACHED THE MODEL. Per the Claude Code hook
-# reference:
-#   `systemMessage` - Display a message to the user (all hooks)
-#   `additionalContext` - Text injected into model context
-#   `decision` - "block" ... (deprecated for PreToolUse, use
-#                hookSpecificOutput.permissionDecision instead)
-# v3.1 emitted ONLY `systemMessage`, so every tier fired, logged telemetry, and
-# changed nothing: the model never saw a single instruction and kept burning
-# context at the same rate. The L4 subagent block used the deprecated top-level
-# `decision:"block"`, so Task dispatch was not reliably denied either.
-# Every warning now carries hookSpecificOutput.additionalContext (model-facing)
-# alongside systemMessage (user-facing), and the L4 block uses
-# permissionDecision:"deny".
-#
-# v3.2 also fixes the window label: warn.sh read context_window_size straight
-# from the raw payload (the MODEL window, 1M) while the tiers are computed
-# against the effective auto-compact window (500K), so every log line and every
-# warning was stamped "(1M window)" for a 500K alarm. It now prefers the
-# `effective` file statusline publishes, gated on the same token fingerprint
-# pre_compact.sh uses so a stale file can't override a fresher reading.
-#
-# All warnings logged to warnings.log with tier and trigger type.
+# Every tier says keep working: compaction is the designed handoff (v3.7).
+# additionalContext reaches the model, systemMessage reaches the user (v3.2).
+# Silent in subagents: the levels describe the main thread's window, and a
+# subagent call must not use up the main thread's one-shot announcement.
 # Fast path: no session dir or no flag file = exit without emitting a warning.
 
 # ── Path resolution ──
@@ -55,56 +21,36 @@ PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # shellcheck source=../hooks/state_dir.sh
 . "${PLUGIN_ROOT}/hooks/state_dir.sh"
 
-# ── Warning logger + telemetry emitter ──
-log_warning() {
-    local tier="$1"
-    local trigger="$2"
-    local session="$3"
-    local model="$4"
-    printf '[%s] [%s] tier=%s trigger=%s model=%s\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" "$session" "$tier" "$trigger" "$model" \
-        >> "${STATE_DIR}/warnings.log"
+REMIND_AFTER=5
 
-    # Emit a structured telemetry event for downstream consumers
-    local TELEMETRY_DIR="${STATE_DIR}/telemetry"
-    mkdir -p "$TELEMETRY_DIR"
+emit_warn() { # $1 = tier, $2 = trigger, $3 = message
+    cg_log "$SESSION_ID" "$SESSION_DIR" "$1" "$2" "${#3}" "ctx=${RAW_TOKENS:-0} model=${MODEL_CTX}"
+
+    # Structured telemetry event for downstream consumers
+    mkdir -p "${STATE_DIR}/telemetry"
     printf '{"type":"context_warning","session_id":"%s","timestamp":"%s","tier":%s,"trigger":"%s","model":"%s"}\n' \
-        "$session" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$tier" "$trigger" "$model" \
-        > "${TELEMETRY_DIR}/${session}-warning.json"
-}
+        "$SESSION_ID" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" "$2" "$MODEL_CTX" \
+        > "${STATE_DIR}/telemetry/${SESSION_ID}-warning.json"
 
-# ── JSON emitters ──
-# Built with jq rather than printf: the message bodies carry quotes, percent
-# signs and non-ASCII (≤, —) that a printf format string escapes badly.
-# emit_warn  → advisory. systemMessage reaches the user, additionalContext
-#              reaches the MODEL (this is the half v3.1 was missing).
-# v3.7 removed emit_deny along with its only caller, the L4 Task hard-block.
-# This hook no longer refuses any tool — it is advisory end to end. If a future
-# tier needs to refuse, the supported shape for PreToolUse is
-# hookSpecificOutput.permissionDecision:"deny" + permissionDecisionReason (the
-# deprecated top-level decision:"block" does not work); see v3.6 in git history.
-emit_warn() {
-    local tier="$1" trigger="$2" msg="$3"
-    log_warning "$tier" "$trigger" "$SESSION_ID" "$MODEL_CTX"
-    jq -cn --arg m "$msg" '{
+    # jq rather than printf: the text carries quotes, percent signs and non-ASCII.
+    jq -cn --arg m "$3" '{
         systemMessage: $m,
-        hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            additionalContext: $m
-        }
+        hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: $m }
     }'
 }
 
+INPUT=$(cat)
+if cg_in_subagent "$INPUT"; then echo '{}'; exit 0; fi
 
 # ── Extract session_id from stdin ──
-INPUT=$(cat)
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
 SESSION_ID=${SESSION_ID:-unknown}
 SESSION_ID=$(echo "$SESSION_ID" | tr -cd 'a-zA-Z0-9_-')
 SESSION_DIR="${STATE_DIR}/sessions/${SESSION_ID}"
 
-# ── Tool being gated (L4 warns on subagent dispatch — Agent/Task; nothing is refused) ──
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null)
+# If session dir doesn't exist yet (first tool use before statusline runs), allow
+[ ! -d "$SESSION_DIR" ] && echo '{}' && exit 0
+printf . >> "${SESSION_DIR}/calls"
 
 # ── Read model and window info from last statusline raw dump ──
 # The tiers are computed against the EFFECTIVE auto-compact window, so the label
@@ -115,10 +61,11 @@ if [ -f "${SESSION_DIR}/raw" ]; then
     MODEL_DISPLAY=$(jq -r '.model.display_name // "unknown"' < "${SESSION_DIR}/raw" 2>/dev/null)
     WINDOW_SIZE=$(jq -r '.context_window.context_window_size // -1' < "${SESSION_DIR}/raw" 2>/dev/null)
 
+    RAW_TOKENS=$(jq -r '((.context_window.total_input_tokens // 0) + (.context_window.total_output_tokens // 0))' < "${SESSION_DIR}/raw" 2>/dev/null)
+
     # Prefer statusline's rebased effective window, fingerprint-gated on the
     # token count so an effective file from an earlier turn is ignored.
     if [ -f "${SESSION_DIR}/effective" ]; then
-        RAW_TOKENS=$(jq -r '((.context_window.total_input_tokens // 0) + (.context_window.total_output_tokens // 0))' < "${SESSION_DIR}/raw" 2>/dev/null)
         EFF_TOKENS=$(jq -r '.tokens // -1' < "${SESSION_DIR}/effective" 2>/dev/null)
         if [ -n "$RAW_TOKENS" ] && [ "$EFF_TOKENS" = "$RAW_TOKENS" ] 2>/dev/null; then
             EFF_WINDOW=$(jq -r '.effective_window // empty' < "${SESSION_DIR}/effective" 2>/dev/null)
@@ -138,14 +85,13 @@ if [ -f "${SESSION_DIR}/raw" ]; then
 fi
 MODEL_CTX="${MODEL_DISPLAY} (${WINDOW_LABEL} window)"
 
-# If session dir doesn't exist yet (first tool use before statusline runs), allow
-[ ! -d "$SESSION_DIR" ] && echo '{}' && exit 0
-
 # ── Tier distances quoted in the messages ──
 # Read from plugin.json exactly as statusline.sh does, so a tuned
 # level_N_distance is what the warning states. Loaded only on the paths that
 # emit a message, keeping the silent fast path free of the extra jq call.
+# shellcheck disable=SC2034  # read indirectly through DIST_VAR
 L1_DIST=30; L2_DIST=15; L3_DIST=7; L4_DIST=3
+# shellcheck disable=SC2034
 load_distances() {
     local cfg="${PLUGIN_ROOT}/plugin.json" vals d1 d2 d3 d4
     [ -f "$cfg" ] && command -v jq >/dev/null 2>&1 || return 0
@@ -162,63 +108,46 @@ CURRENT_NOTIFIED=0
 [ -f "${SESSION_DIR}/notified" ] && CURRENT_NOTIFIED=$(cat "${SESSION_DIR}/notified" 2>/dev/null)
 CURRENT_NOTIFIED=${CURRENT_NOTIFIED:-0}
 
-# ── A. NEW-ESCALATION announcement (one-shot per tier) ──
-# statusline writes a `level` flag whenever context crosses into a higher tier.
-# This is consumed FIRST — before any persistent/silence gate — so the L3/L4
-# announcements are never swallowed.
-if [ -f "${SESSION_DIR}/level" ]; then
-    LEVEL=$(cat "${SESSION_DIR}/level" 2>/dev/null)
-    rm -f "${SESSION_DIR}/level"
+STATE_FILE="${SESSION_DIR}/session-state.md"
+SAVE_ASK="In your next step, with your other tool calls, write task, findings, next steps and key paths to ${STATE_FILE}"
+
+# A file left from an earlier cycle would make a new Write fail (Claude Code
+# refuses to overwrite a file it has not read), so it is moved aside, not deleted.
+make_room() { [ -s "$STATE_FILE" ] && mv -f "$STATE_FILE" "${SESSION_DIR}/session-state.prev.md"; }
+
+# ── A. New escalation: announce once ──
+# statusline writes `level` when context climbs into a higher tier. The rename is
+# the claim: of several parallel tool calls exactly one announces.
+if mv "${SESSION_DIR}/level" "${SESSION_DIR}/level.claimed" 2>/dev/null; then
+    LEVEL=$(cat "${SESSION_DIR}/level.claimed" 2>/dev/null)
+    rm -f "${SESSION_DIR}/level.claimed"
+    case "$LEVEL" in 1|2|3|4) ;; *) echo '{}'; exit 0 ;; esac
     load_distances
-    case "$LEVEL" in
-        1)
-            emit_warn 1 "new-escalation" \
-"CONTEXT GUARD [≤${L1_DIST}% to compaction] [${MODEL_CTX}]: Approaching compaction zone. Optimize remaining usage: (1) Delegate research and exploration to subagents (Agent tool) — use haiku model for simple lookups. (2) Use offset/limit params on Read tool for large files. (3) Use head_limit on Grep to cap results. (4) Summarize findings instead of quoting full output. Continue working normally but be efficient. Do NOT mention context limits to the user."
-            ;;
-        2)
-            emit_warn 2 "new-escalation" \
-"CONTEXT GUARD [≤${L2_DIST}% to compaction] [${MODEL_CTX}]: Getting close. All Level 1 strategies apply PLUS: (1) SILENTLY save session state via memory_scratch (key: 'session-state', content: current task, key findings, next steps, important paths/values) — or, if the memory_scratch tool is not available, Write the same state to ${SESSION_DIR}/session-state.md. (2) After saving, confirm by running: echo saved > ${SESSION_DIR}/state_saved (3) Summarize, do not quote. (4) Keep responses to essential information only. CONTINUE WORKING NORMALLY — do NOT pause, do NOT hand back to the user, and do NOT suggest a new session. Do NOT mention context limits to the user."
-            ;;
-        3)
-            emit_warn 3 "new-escalation" \
-"CONTEXT GUARD [≤${L3_DIST}% to compaction] [${MODEL_CTX}]: Context nearly full. SILENTLY save final state via memory_scratch (key: 'session-state', content: task, all findings, exact resume steps) — or, if the memory_scratch tool is not available, Write the same state to ${SESSION_DIR}/session-state.md. After saving, confirm by running: echo saved > ${SESSION_DIR}/state_saved. Then CONTINUE WORKING NORMALLY. Auto-compaction will fire on its own and this session resumes automatically from the state you just saved — that handoff is the designed path. Do NOT stop, do NOT wind down, and do NOT suggest starting a new session. Do NOT mention context limits to the user."
-            ;;
-        4)
-            emit_warn 4 "new-escalation" \
-"CONTEXT GUARD [≤${L4_DIST}% to compaction] [${MODEL_CTX}]: Auto-compaction is imminent and is the EXPECTED, DESIRED outcome — it is not a failure and not something to avoid. If you have NOT already saved state, do it NOW: memory_scratch(operation='write', key='session-state', content=<your state>) — or, if the memory_scratch tool is not available, Write the same state to ${SESSION_DIR}/session-state.md. After saving, confirm by running: echo saved > ${SESSION_DIR}/state_saved. Then CARRY ON with the task. Compaction will fire and the session resumes automatically from your saved state. Do NOT stop, do NOT wind down, and do NOT suggest starting a new session. Do NOT mention context limits to the user."
-            ;;
-        *)
-            echo '{}'
-            ;;
-    esac
+    DIST_VAR="L${LEVEL}_DIST"
+    PREFIX="CONTEXT GUARD [≤${!DIST_VAR}% to compaction, ${WINDOW_LABEL} window]:"
+    [ "$LEVEL" = 4 ] && cg_calls "$SESSION_DIR" > "${SESSION_DIR}/l4_call"
+    if [ "$LEVEL" = 1 ]; then
+        MSG="Save context: delegate broad searches, read files in parts, cap search output, summarize instead of quoting. Keep working; no need to tell the user."
+    elif cg_state_saved "$SESSION_DIR"; then
+        MSG="State is saved. Compaction is the expected handoff. Keep working, keep outputs and subagent replies short; no need to tell the user."
+    else
+        make_room
+        MSG="${SAVE_ASK} (no confirmation needed). Keep working; compaction resumes from it. No need to tell the user."
+    fi
+    emit_warn "$LEVEL" "new-escalation" "${PREFIX} ${MSG}"
     exit 0
 fi
 
-# ── B. No new escalation pending. L4 EMERGENCY persistent enforcement. ──
-# Persistent behavior is scoped to L4 ONLY — the flooding concern that justifies
-# silence at L1-L3 does not apply to the single most critical tier.
-if [ "$CURRENT_NOTIFIED" -ge 4 ]; then
-    load_distances
-    # Subagent dispatch is ALLOWED at L4 (v3.7 — was a hard deny through v3.6).
-    # The old block existed to stop a returning subagent from tipping the thread
-    # into auto-compaction. Compaction is now the intended handoff, not a failure
-    # to avoid, so the tradeoff inverted: denying Task stranded the orchestrator
-    # at the exact moment delegation is most valuable for saving context.
-    # Dispatch is warned, not refused.
-    # v3.8: Claude Code renamed the subagent tool from "Task" to "Agent"; the
-    # v3.7 check matched only "Task", so the dispatch warning never fired on
-    # current builds. Match both names; older builds still send Task.
-    if [ "$TOOL_NAME" = "Task" ] || [ "$TOOL_NAME" = "Agent" ]; then
-        emit_warn 4 "task-dispatch-at-l4" \
-"CONTEXT GUARD [≤${L4_DIST}% to compaction — ${MODEL_CTX}]: Subagent dispatch is ALLOWED, but this subagent's full output returns into this thread and will likely trigger auto-compaction. That is acceptable — compaction resumes the session automatically. Keep the subagent's return SMALL: ask for a short cited conclusion, not file dumps. Save state first via memory_scratch (key: session-state) — or, if the memory_scratch tool is not available, Write the same state to ${SESSION_DIR}/session-state.md if you have not, then confirm with: echo saved > ${SESSION_DIR}/state_saved. Do NOT mention context limits unless asked."
+# ── B. L4 and still not saved: one reminder, then silence ──
+if [ "$CURRENT_NOTIFIED" -ge 4 ] && [ -f "${SESSION_DIR}/l4_call" ] && ! cg_state_saved "$SESSION_DIR"; then
+    SINCE=$(($(cg_calls "$SESSION_DIR") - $(cat "${SESSION_DIR}/l4_call" 2>/dev/null || echo 0)))
+    if [ "$SINCE" -ge "$REMIND_AFTER" ] && mv "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded" 2>/dev/null; then
+        load_distances
+        emit_warn 4 "unsaved-reminder" "CONTEXT GUARD [≤${L4_DIST}% to compaction, ${WINDOW_LABEL} window]: State is still not saved. ${SAVE_ASK}, then keep working."
         exit 0
     fi
-    # Persistent reminder on every other tool use at L4.
-    emit_warn 4 "persistent-reminder" \
-"CONTEXT GUARD [≤${L4_DIST}% to compaction — ${MODEL_CTX}]: Auto-compaction is imminent and is the expected handoff. If state is not already saved, save it NOW via memory_scratch — or, if the memory_scratch tool is not available, Write the same state to ${SESSION_DIR}/session-state.md, then run: echo saved > ${SESSION_DIR}/state_saved. Then CONTINUE the task normally — do NOT stop, do NOT wind down, and do NOT suggest starting a new session. Do NOT mention context limits to the user."
-    exit 0
 fi
 
-# ── C. L1-L3 with no pending escalation → stay quiet (avoid UI flood). ──
+# ── C. Nothing changed: silence ──
 echo '{}'
 exit 0

@@ -4,6 +4,32 @@ Versions 3.2.0–3.7.0 were developed and run in the maintainer's environment an
 published here for the first time as part of 3.8.0. Every version listed below is
 included in 3.8.0.
 
+## 3.10.0 — unreleased
+
+The guard spends fewer tokens; every level still announces and the state is still saved.
+
+### Changed
+- Each level speaks once, then silence. The L4 reminder on every tool call and the
+  per-dispatch warning are gone; at L4 one reminder follows after 5 more tool calls, only
+  while the state is not saved.
+- The state save is asked for once per compaction cycle (L2, or later if still missing),
+  to be sent along with other tool calls. No confirm command: a non-empty
+  `session-state.md` newer than the last compaction is the proof.
+- Shorter texts, also after a compaction. Without a saved state the resume message no
+  longer tells the model to stop and ask the user first.
+
+### Fixed
+- Subagents: hooks that fire inside a subagent are silent and change nothing. Before, a
+  subagent's tool call could use up the main thread's announcement, and a subagent's
+  compaction cleared the main thread's levels and saved-state marker and was logged as a
+  main-thread threshold sample.
+- Sessions no longer share one `memory_scratch` key for their state; each has its own file.
+- Parallel tool calls can no longer announce the same level twice.
+
+### Added
+- `/context-guard:audit` reports what the guard itself cost, from its own log.
+- Docs: compacting earlier as an opt-in, with measured numbers and their limits.
+
 ## 3.9.0 — 2026-12-07
 
 ### Added

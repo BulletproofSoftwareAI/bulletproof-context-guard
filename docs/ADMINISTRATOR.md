@@ -67,11 +67,14 @@ Before 3.8.0 this was `<plugin root>/state`; see
 | `sessions/<id>/notified` | statusline | Current enforced tier (can fall, see `deescalate_confirm`). |
 | `sessions/<id>/deesc` | statusline | Pending de-escalation counter. |
 | `sessions/<id>/velocity` | statusline | Up to 3 recent remaining-% samples for burn-rate. |
-| `sessions/<id>/state_saved` | assistant (via `echo saved > …`) | Confirms a state save; drives good vs. degraded post-compaction recovery. |
-| `sessions/<id>/session-state.md` | assistant | Plain-file state save when no `memory_scratch` tool is available. |
+| `sessions/<id>/state_saved` | pre_compact | The state was saved before this compaction; read and removed by `session_start.sh`. Also accepted when written by hand. |
+| `sessions/<id>/cycle` | pre_compact | Time of the last compaction; only a newer `session-state.md` counts as saved. |
+| `sessions/<id>/calls` | warn | One byte per main-thread tool call since the last compaction. |
+| `sessions/<id>/l4_call`, `l4_reminded` | warn | When L4 was announced, and that its one reminder was sent. |
+| `sessions/<id>/session-state.md` | assistant | The saved session state. The previous cycle's file is kept as `session-state.prev.md`. |
 | `compaction.log` | pre_compact | Auto-compaction samples feeding the dynamic threshold (never rotated). |
 | `compaction-skipped.log` | pre_compact | Manual/early `/compact` events (audit only, non-poisoning). |
-| `warnings.log` | warn | Every warning: `[ts] [session] tier=N trigger=… model=…`. |
+| `warnings.log` | all hooks | Every message: `[ts] [session] tier=N trigger=… chars=… call=… ctx=… model=…`, and each compaction with `saved=yes\|no`. The audit reads it for the guard's own cost. |
 | `telemetry/<id>.json` | MCP server | `context_budget` telemetry event. |
 | `telemetry/<id>-warning.json` | warn | `context_warning` telemetry event. |
 | `telemetry/velocity.json` | `velocity.py` | Standalone velocity computation output. |
@@ -131,15 +134,18 @@ bash tests/run_tests.sh
 ```
 
 Each suite runs in its own temporary state directory, so the tests never touch real
-state. Ten suites run:
+state. Eleven suites run:
 
 - `test_pipeline.sh` — end-to-end lifecycle (all tiers, velocity, logging, compaction,
   recovery, token precision).
 - `test_threshold_calibration.sh` — the dynamic-threshold poisoning fix, and the
   `autoCompactWindow` lookup under `CLAUDE_CONFIG_DIR`.
-- `test_warn_l4.sh` — L3/L4 announcements, advisory-only L4, `Agent`/`Task` dispatch
-  warning, the `session-state.md` fallback, no stop/restart language at any tier, and
-  configured distances quoted in the text.
+- `test_warn_l4.sh` — L3/L4 announcements, advisory-only L4 with a single reminder, the
+  state file named at L2–L4, no stop/restart language at any tier, and configured
+  distances quoted in the text.
+- `test_token_cost.sh` — each level announces once, one save request per compaction,
+  silence once saved and inside subagents, one state per session, text length, and the
+  audit's own-cost figures.
 - `test_deescalation.sh` — tier hysteresis and silent de-escalation.
 - `test_retention.sh` — log rotation and telemetry pruning (`compaction.log` exempt).
 - `test_manifest.sh` — version agreement across `plugin.json`, the loader manifest,
@@ -165,7 +171,7 @@ CI (`.github/workflows/ci.yml`) runs `bash tests/run_tests.sh` and, in warn-only
 | No tier warnings ever fire | Status-line sensor not wired. | Register `scripts/statusline.sh` as the Claude Code status line (see INSTALL). |
 | Spurious L3/L4 at high headroom | `compaction.log` poisoned by manual `/compact` samples. | Confirm `max_sample_remaining` is set; inspect `compaction-skipped.log`; delete `<state dir>/compaction.log` to reset. |
 | `context_budget` returns `No active session found` | No `<state dir>/sessions/*/raw` exists yet, or the status line and MCP server see different state dirs. | Start a session with the status line wired; if you set `CONTEXT_GUARD_STATE_DIR`, export it where Claude Code starts so every component sees it. |
-| Post-compaction resume shows "degraded" warning | `state_saved` marker was never written. | Ensure the assistant runs the `echo saved > …/state_saved` command the warning gives it. |
+| Post-compaction message says no state was saved | `session-state.md` was not written after the previous compaction. | Nothing to repair; the session continues from the summary. Check that the assistant may write to the state directory. |
 | Learned threshold reset after an update (pre-3.8) | State lived inside the versioned plugin directory. | Update to 3.8.0+; the first session copies the old state across. |
 
 ---

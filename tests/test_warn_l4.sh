@@ -104,51 +104,39 @@ OUT=$(run_warn "Read")
 # v3.7: the L4 announcement must tell the model to CARRY ON into compaction, and
 # must still demand the state-save that makes the post-compaction resume good.
 if echo "$OUT" | grep -q '≤3% to compaction' \
-   && echo "$OUT" | grep -q 'state_saved' \
-   && echo "$OUT" | grep -q 'CARRY ON'; then
+   && echo "$OUT" | grep -q 'session-state.md' \
+   && echo "$OUT" | grep -qi 'keep working'; then
     pass "L4 announcement delivered (continue-into-compaction + state save)"
 else
-    fail "L4 announcement" "expected ≤3%/state_saved/CARRY ON, got: '$OUT'"
+    fail "L4 announcement" "expected ≤3%/session-state.md/keep working, got: '$OUT'"
 fi
 
-# ── Test 3: L4 + Task → WARN, NOT blocked (v3.7 inversion) ──
+# ── Test 3: at L4 with nothing saved: silence, one reminder, silence ──
+# Replaces the reminder on every call and the per-dispatch warning (Task/Agent):
+# the L4 announcement already asks for short subagent replies.
 echo ""
-echo "Test 3: L4 warns on subagent dispatch but does not refuse it"
-rm -f "${SESSION_DIR}/level"            # no new escalation pending
-echo 4 > "${SESSION_DIR}/notified"      # high-water mark at L4
-OUT=$(run_warn "Task")
-# Through v3.6 this was a hard permissionDecision:"deny". That existed to stop a
-# returning subagent from tipping the thread into compaction — but compaction is
-# now the intended handoff, so refusing delegation at the moment it best conserves
-# context was backwards. It is a warning now.
-if ! is_deny "$OUT" \
-   && echo "$OUT" | jq -e '.hookSpecificOutput.additionalContext | test("dispatch is ALLOWED")' >/dev/null 2>&1; then
-    pass "L4 Task dispatch allowed with a warning, not denied"
+echo "Test 3: L4 reminds once while unsaved, for any tool, and never refuses"
+SEQ=""; DENY=0; REMINDER=""
+for TOOL in Read Agent Task Bash Read Agent Bash Read; do
+    OUT=$(run_warn "$TOOL")
+    is_deny "$OUT" && DENY=1
+    if [ "$OUT" = '{}' ]; then SEQ="${SEQ}."; else SEQ="${SEQ}R"; REMINDER="$OUT"; fi
+done
+if [ "$SEQ" = "....R..." ] && [ "$DENY" -eq 0 ]; then
+    pass "one reminder on the 5th call after the announcement, nothing refused"
 else
-    fail "L4 Task warn" "expected non-deny warning, got: '$OUT'"
+    fail "L4 reminder" "sequence=$SEQ deny=$DENY"
 fi
 
-# ── Test 3b: the deprecated block schema is gone ──
+# ── Test 4: the reminder reaches the model, names the file, is logged ──
 echo ""
-echo "Test 3b: no deprecated top-level decision:block"
-if ! echo "$OUT" | jq -e 'has("decision")' >/dev/null 2>&1; then
-    pass "deprecated decision field not emitted"
+echo "Test 4: the reminder is model-visible and logged"
+if echo "$REMINDER" | jq -e '.hookSpecificOutput.additionalContext | test("≤3% to compaction.*still not saved")' >/dev/null 2>&1 \
+   && echo "$REMINDER" | grep -qF "${SESSION_DIR}/session-state.md" \
+   && grep "$TEST_SESSION" "${STATE_DIR}/warnings.log" | grep -q 'trigger=unsaved-reminder'; then
+    pass "reminder carries additionalContext, the path and a log line"
 else
-    fail "deprecated schema" "still emitting top-level decision: '$OUT'"
-fi
-
-# ── Test 4: L4 + non-Task → persistent reminder, NOT blocked (Fix #3) ──
-echo ""
-echo "Test 4: L4 persistent reminder on non-Task tools"
-rm -f "${SESSION_DIR}/level"
-echo 4 > "${SESSION_DIR}/notified"
-OUT=$(run_warn "Read")
-if echo "$OUT" | grep -q '≤3% to compaction' \
-   && echo "$OUT" | jq -e '.hookSpecificOutput.additionalContext | test("expected handoff")' >/dev/null 2>&1 \
-   && ! is_deny "$OUT"; then
-    pass "L4 non-Task gets persistent reminder (model-visible), not blocked"
-else
-    fail "L4 persistent reminder" "got: '$OUT'"
+    fail "L4 reminder text" "got: '$REMINDER'"
 fi
 
 # ── Test 5: L4 keeps state-saving tools usable (Bash not blocked) ──
@@ -163,15 +151,15 @@ else
     fail "L4 Bash" "Bash was blocked: '$OUT'"
 fi
 
-# ── Test 6: New L4 escalation announces before the block kicks in ──
+# ── Test 6: a pending L4 escalation announces on a subagent dispatch too ──
 echo ""
 echo "Test 6: pending L4 escalation announces even for a Task call"
 rm -f "${SESSION_DIR}/notified"
 echo 4 > "${SESSION_DIR}/level"          # fresh escalation flag present
 echo 4 > "${SESSION_DIR}/notified"
 OUT=$(run_warn "Task")
-if echo "$OUT" | grep -q 'systemMessage' && echo "$OUT" | grep -q 'CARRY ON'; then
-    pass "fresh L4 flag announced (one-shot) ahead of the persistent reminder"
+if echo "$OUT" | grep -q 'systemMessage' && echo "$OUT" | grep -q '≤3% to compaction'; then
+    pass "fresh L4 flag announced on a Task call"
 else
     fail "L4 announce-before-reminder" "got: '$OUT'"
 fi
@@ -190,52 +178,19 @@ else
     fail "L1 one-shot" "OUT1='$OUT1' OUT2='$OUT2'"
 fi
 
-# ── Test 8: the L4 dispatch warning is logged to warnings.log ──
+# ── Test 8: L2-L4 name the plain state file, which needs no extra tool ──
 echo ""
-echo "Test 8: L4 dispatch warning is audited"
-rm -f "${SESSION_DIR}/level"
-echo 4 > "${SESSION_DIR}/notified"
-run_warn "Task" >/dev/null
-if grep "$TEST_SESSION" "${STATE_DIR}/warnings.log" | grep -q 'trigger=task-dispatch-at-l4'; then
-    pass "task-dispatch-at-l4 recorded in warnings.log"
-else
-    fail "dispatch audit" "no task-dispatch-at-l4 entry in warnings.log"
-fi
-
-# ── Test 8b: current subagent tool name "Agent" gets the same dispatch warning ──
-# Claude Code renamed the subagent tool Task → Agent. v3.7 matched only "Task",
-# so on current builds the dispatch branch never fired.
-echo ""
-echo "Test 8b: L4 dispatch warning fires for tool_name=Agent"
-rm -f "${SESSION_DIR}/level"
-echo 4 > "${SESSION_DIR}/notified"
-OUT=$(run_warn "Agent")
-if ! is_deny "$OUT" \
-   && echo "$OUT" | jq -e '.hookSpecificOutput.additionalContext | test("dispatch is ALLOWED")' >/dev/null 2>&1; then
-    pass "Agent dispatch warned (not denied), same as Task"
-else
-    fail "Agent tool name" "expected dispatch warning, got: '$OUT'"
-fi
-
-# ── Test 8c: state-save instructions work without the memory_scratch tool ──
-# memory_scratch comes from an optional external MCP server. Every tier that asks
-# for a state save must also name the plain-file fallback in the session dir.
-echo ""
-echo "Test 8c: L2-L4 name the session-state.md fallback"
+echo "Test 8: L2-L4 ask for session-state.md while nothing is saved"
 MISSING_FB=""
 for LVL in 2 3 4; do
     echo "$LVL" > "${SESSION_DIR}/level"
     CTX=$(run_warn "Read" | jq -r '.hookSpecificOutput.additionalContext // ""')
     echo "$CTX" | grep -qF "${SESSION_DIR}/session-state.md" || MISSING_FB="${MISSING_FB} L${LVL}"
 done
-rm -f "${SESSION_DIR}/level"
-echo 4 > "${SESSION_DIR}/notified"
-CTX=$(run_warn "Read" | jq -r '.hookSpecificOutput.additionalContext // ""')
-echo "$CTX" | grep -qF "${SESSION_DIR}/session-state.md" || MISSING_FB="${MISSING_FB} L4-reminder"
 if [ -z "$MISSING_FB" ]; then
-    pass "fallback path present in L2, L3, L4 and the L4 reminder"
+    pass "state file named at L2, L3 and L4"
 else
-    fail "memory_scratch fallback" "missing in:${MISSING_FB}"
+    fail "state file" "missing in:${MISSING_FB}"
 fi
 
 # ── Test 9: NO tier tells the model to end the session (the v3.7 regression) ──
@@ -288,12 +243,12 @@ for PAIR in 1:40 2:20 3:10 4:5; do
     run_tuned "Read" | grep -q "≤${DIST}% to compaction" || TUNED_MISS="${TUNED_MISS} L${LVL}-announce"
 done
 rm -f "${SESSION_DIR}/level"; echo 4 > "${SESSION_DIR}/notified"
-run_tuned "Read" | grep -q '≤5% to compaction' || TUNED_MISS="${TUNED_MISS} L4-reminder"
-run_tuned "Agent" | grep -q '≤5% to compaction' || TUNED_MISS="${TUNED_MISS} L4-dispatch"
+REM=""; for _ in 1 2 3 4 5; do REM="${REM}$(run_tuned "Read")"; done
+echo "$REM" | grep -q '≤5% to compaction' || TUNED_MISS="${TUNED_MISS} L4-reminder"
 rm -f "${TUNED_ROOT}/hooks/warn.sh" "${TUNED_ROOT}/hooks/state_dir.sh" "${TUNED_ROOT}/plugin.json"
 rmdir "${TUNED_ROOT}/hooks" "$TUNED_ROOT" 2>/dev/null
 if [ -z "$TUNED_MISS" ]; then
-    pass "≤40/20/10/5% quoted in all six messages"
+    pass "≤40/20/10/5% quoted in all five messages"
 else
     fail "configured distances" "default distance still quoted in:${TUNED_MISS}"
 fi
