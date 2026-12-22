@@ -93,6 +93,7 @@ fi
 # independent of ambient compaction.log contents. Tests 11/14/15 manage the log
 # themselves; cleanup restores the real one.
 printf '[t] [x] remaining=14\n[t] [x] remaining=14\n[t] [x] remaining=14\n' > "${STATE_DIR}/compaction.log"
+: > "${STATE_DIR}/.samples-main-thread-only"   # samples of this version: not set aside
 
 # ══════════════════════════════════════
 # Test 1: Fresh session startup

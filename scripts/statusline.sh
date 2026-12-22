@@ -20,7 +20,7 @@ if [ -f "$CONFIG" ] && command -v jq >/dev/null 2>&1; then
     L2_DIST=$(jq -r '.configuration.thresholds.level_2_distance // 15' "$CONFIG")
     L3_DIST=$(jq -r '.configuration.thresholds.level_3_distance // 7' "$CONFIG")
     L4_DIST=$(jq -r '.configuration.thresholds.level_4_distance // 3' "$CONFIG")
-    FALLBACK_THRESH=$(jq -r '.configuration.dynamic_threshold.fallback // 16' "$CONFIG")
+    FALLBACK_THRESH=$(jq -r '.configuration.dynamic_threshold.fallback // "auto"' "$CONFIG")
     VELOCITY_RATE=$(jq -r '.configuration.velocity.escalation_rate // 5' "$CONFIG")
     LOG_ENTRIES=$(jq -r '.configuration.dynamic_threshold.log_entries // 10' "$CONFIG")
     MAX_SAMPLE=$(jq -r '.configuration.dynamic_threshold.max_sample_remaining // 30' "$CONFIG")
@@ -28,7 +28,7 @@ if [ -f "$CONFIG" ] && command -v jq >/dev/null 2>&1; then
     # `// true` would turn an explicit false into true, so test for false directly.
     USAGE_METER=$(jq -r 'if .configuration.statusline.usage_meter == false then "false" else "true" end' "$CONFIG")
 else
-    L1_DIST=30; L2_DIST=15; L3_DIST=7; L4_DIST=3; FALLBACK_THRESH=16; VELOCITY_RATE=5; LOG_ENTRIES=10; MAX_SAMPLE=30; DEESC_CONFIRM=2
+    L1_DIST=30; L2_DIST=15; L3_DIST=7; L4_DIST=3; FALLBACK_THRESH=auto; VELOCITY_RATE=5; LOG_ENTRIES=10; MAX_SAMPLE=30; DEESC_CONFIRM=2
     USAGE_METER=true
 fi
 # Environment opt-out wins over plugin.json (survives plugin updates).
@@ -46,6 +46,7 @@ INPUT=$(cat)
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
 SESSION_ID=${SESSION_ID:-unknown}
 SESSION_ID=$(echo "$SESSION_ID" | tr -cd 'a-zA-Z0-9_-')
+SESSION_ID=${SESSION_ID:-unknown}
 SESSION_DIR="${STATE_DIR}/sessions/${SESSION_ID}"
 mkdir -p "$SESSION_DIR"
 
@@ -117,7 +118,12 @@ WINDOW_SIZE=$(echo "$INPUT" | jq -r '.context_window.context_window_size // -1' 
 # Auto-compaction fires against the smaller of
 # the two, so every tier calculation below must track the effective window or
 # the alarm never lines up with the event it is warning about.
-# Precedence: env CLAUDE_CODE_AUTO_COMPACT_WINDOW > settings.local.json >
+# From v2.1.336 on used_percentage is already a percentage of the auto-compact
+# window in force (default 400K on 1M models, /autocompact, --autocompact,
+# settings, env), so it decides; the settings only supply the exact size when
+# they agree with it. Older versions report against the model window, and the
+# settings are the only source.
+# Precedence there: env CLAUDE_CODE_AUTO_COMPACT_WINDOW > settings.local.json >
 # settings.json > payload. The settings files are read from the Claude Code
 # config dir, ${CLAUDE_CONFIG_DIR:-$HOME/.claude}, the same base state_dir.sh uses.
 EFFECTIVE_WINDOW="$WINDOW_SIZE"
@@ -130,14 +136,35 @@ if [ -z "$ACW" ] && command -v jq >/dev/null 2>&1; then
         [ -n "$ACW" ] && break
     done
 fi
-if [ -n "$ACW" ] && [ "$ACW" -gt 0 ] 2>/dev/null; then
+near() { local d=$(($1 - $2)); [ "$d" -ge -1 ] && [ "$d" -le 1 ]; }
+WINDOW_DERIVED=0
+REPORTS_EFFECTIVE=0
+CC_VERSION=$(echo "$INPUT" | jq -r '.version // ""' 2>/dev/null)
+if [[ "$CC_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+    [ $((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 10000 + BASH_REMATCH[3])) -ge 2010336 ] && REPORTS_EFFECTIVE=1
+fi
+USED_INT=${USED%%.*}
+if [ "$REPORTS_EFFECTIVE" -eq 1 ] && [ "$USED_INT" -ge 1 ] 2>/dev/null \
+   && [ "$TOTAL_INPUT" -gt 0 ] 2>/dev/null && [ "$WINDOW_SIZE" -gt 0 ] 2>/dev/null; then
+    if [ -n "$ACW" ] && [ "$ACW" -gt 0 ] 2>/dev/null && [ "$ACW" -le "$WINDOW_SIZE" ] \
+       && near $((TOTAL_INPUT * 100 / ACW)) "$USED_INT"; then
+        EFFECTIVE_WINDOW="$ACW"
+    elif ! near $((TOTAL_INPUT * 100 / WINDOW_SIZE)) "$USED_INT"; then
+        # Whole percent only: the size is good to about 1%, the percentage exact.
+        DERIVED=$(((TOTAL_INPUT * 100 / USED_INT + 5000) / 10000 * 10000))
+        if [ "$DERIVED" -gt 0 ] && [ "$DERIVED" -lt "$WINDOW_SIZE" ]; then
+            EFFECTIVE_WINDOW="$DERIVED"
+            WINDOW_DERIVED=1
+        fi
+    fi
+elif [ -n "$ACW" ] && [ "$ACW" -gt 0 ] 2>/dev/null; then
     if [ "$WINDOW_SIZE" = "-1" ] || [ "$ACW" -lt "$WINDOW_SIZE" ] 2>/dev/null; then
         EFFECTIVE_WINDOW="$ACW"
     fi
 fi
 
 # Rebase used/remaining onto the effective window when it is the binding limit.
-if [ "$EFFECTIVE_WINDOW" != "-1" ] && [ "$EFFECTIVE_WINDOW" -gt 0 ] 2>/dev/null \
+if [ "$WINDOW_DERIVED" -eq 0 ] && [ "$EFFECTIVE_WINDOW" != "-1" ] && [ "$EFFECTIVE_WINDOW" -gt 0 ] 2>/dev/null \
    && [ "$TOTAL_INPUT" != "-1" ] && [ "$TOTAL_OUTPUT" != "-1" ] 2>/dev/null; then
     EW_USED=$(( (TOTAL_INPUT + TOTAL_OUTPUT) * 100 / EFFECTIVE_WINDOW ))
     [ "$EW_USED" -gt 100 ] && EW_USED=100
@@ -196,11 +223,19 @@ fi
 # be LOW. Samples are filtered to remaining<=MAX_SAMPLE and the result is clamped
 # to MAX_SAMPLE — this rejects manual/early /compact events (e.g. remaining=94)
 # that would otherwise inflate the threshold and cause false L3/L4 escalations at
-# high headroom. Falls back to 16 if no usable data.
+# high headroom. Samples taken with another window size are skipped: the same
+# point is a different percentage there.
+# Without samples: "auto" is the documented point, about 33k tokens below the
+# window (367K at 400K, 967K at 1M); 16 when the window is unknown.
+case "$FALLBACK_THRESH" in
+    ''|*[!0-9]*)
+        FALLBACK_THRESH=16
+        [ "$WINDOW_SIZE" -gt 0 ] 2>/dev/null && FALLBACK_THRESH=$(((3300000 + WINDOW_SIZE / 2) / WINDOW_SIZE)) ;;
+esac
 COMPACT_THRESHOLD=$FALLBACK_THRESH
 COMPACTION_LOG="${STATE_DIR}/compaction.log"
 if [ -f "$COMPACTION_LOG" ]; then
-    DYNAMIC_THRESH=$(tail -${LOG_ENTRIES} "$COMPACTION_LOG" | awk -F'remaining=' -v max="$MAX_SAMPLE" '{if(NF>1){v=int($2); if(v>0 && v<=max){sum+=v; n++}}} END{if(n>0) print int(sum/n); else print 0}' | tail -1)
+    DYNAMIC_THRESH=$(tail -${LOG_ENTRIES} "$COMPACTION_LOG" | awk -F'remaining=' -v max="$MAX_SAMPLE" -v win="$WINDOW_LABEL" '{if(NF>1 && !(win!="" && match($0,/ window=[0-9]+[KM]?/) && substr($0,RSTART+8,RLENGTH-8)!=win)){v=int($2); if(v>0 && v<=max){sum+=v; n++}}} END{if(n>0) print int(sum/n); else print 0}' | tail -1)
     if [ -n "$DYNAMIC_THRESH" ] && [ "$DYNAMIC_THRESH" -gt 0 ] 2>/dev/null; then
         COMPACT_THRESHOLD=$DYNAMIC_THRESH
     fi
@@ -219,7 +254,7 @@ DISTANCE=$((REMAINING - COMPACT_THRESHOLD))
 # Only used for tier boundary accuracy — display stays integer.
 USE_TOKEN_PRECISION=0
 DISTANCE_BP=0
-if [ "$TOTAL_INPUT" != "-1" ] && [ "$TOTAL_OUTPUT" != "-1" ] && [ "$WINDOW_SIZE" != "-1" ] && [ "$WINDOW_SIZE" -gt 0 ] 2>/dev/null; then
+if [ "$WINDOW_DERIVED" -eq 0 ] && [ "$TOTAL_INPUT" != "-1" ] && [ "$TOTAL_OUTPUT" != "-1" ] && [ "$WINDOW_SIZE" != "-1" ] && [ "$WINDOW_SIZE" -gt 0 ] 2>/dev/null; then
     TOKENS_USED=$((TOTAL_INPUT + TOTAL_OUTPUT))
     # remaining tokens
     TOKENS_REMAINING=$((WINDOW_SIZE - TOKENS_USED))
@@ -306,8 +341,7 @@ fi
 #   2. The velocity bump above is transient by nature, but a single fast turn
 #      persisted it into the permanent high-water mark.
 # In practice a session could sit at notified=2 while its true level was 1. Once warnings actually reach the model (v3.2), a stuck tier is no
-# longer harmless — at L4 it denies every Task and injects a reminder on every
-# single tool call.
+# longer harmless.
 # Fix: allow `notified` to fall, gated by DEESC_CONFIRM consecutive lower
 # readings so a session oscillating on a tier boundary does not flap. Falling
 # NEVER writes the `level` flag, so de-escalation is silent — announcements
@@ -319,7 +353,7 @@ DEESC_FILE="${SESSION_DIR}/deesc"
 
 if [ "$LEVEL" -gt "$CURRENT_NOTIFIED" ] && [ "$LEVEL" -gt 0 ]; then
     # Climb: announce once, raise the enforced tier, cancel any pending drop.
-    echo "$LEVEL" > "${SESSION_DIR}/level"
+    echo "$LEVEL" > "${SESSION_DIR}/level.tmp" && mv -f "${SESSION_DIR}/level.tmp" "${SESSION_DIR}/level"
     echo "$LEVEL" > "${SESSION_DIR}/notified"
     rm -f "$DEESC_FILE"
 elif [ "$LEVEL" -lt "$CURRENT_NOTIFIED" ]; then

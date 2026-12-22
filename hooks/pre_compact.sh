@@ -25,9 +25,11 @@ INPUT=$(cat)
 # A subagent's compaction says nothing about the main thread: it must not clear
 # the main thread's levels or feed the threshold with the main thread's figures.
 if cg_in_subagent "$INPUT"; then exit 0; fi
+cg_retire_old_samples
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
 SESSION_ID=${SESSION_ID:-unknown}
 SESSION_ID=$(echo "$SESSION_ID" | tr -cd 'a-zA-Z0-9_-')
+SESSION_ID=${SESSION_ID:-unknown}
 SESSION_DIR="${STATE_DIR}/sessions/${SESSION_ID}"
 
 # ── Read last remaining_percentage, model, and window size from statusline's raw dump ──
@@ -68,21 +70,14 @@ if [ -f "${SESSION_DIR}/raw" ]; then
 fi
 
 # ── Close the compaction cycle ──
-# Record whether the state was saved, for session_start.sh, then start a new
-# cycle: from here on only a newer session-state.md counts as saved.
 if [ -d "$SESSION_DIR" ]; then
+    cg_adopt_session "$SESSION_DIR"
     SAVED=no; STATE_CHARS=0
-    if cg_state_saved "$SESSION_DIR"; then
-        SAVED=yes
-        if [ -s "${SESSION_DIR}/session-state.md" ] \
-           && { [ ! -e "${SESSION_DIR}/cycle" ] || [ "${SESSION_DIR}/session-state.md" -nt "${SESSION_DIR}/cycle" ]; }; then
-            STATE_CHARS=$(wc -c < "${SESSION_DIR}/session-state.md" | tr -d ' ')
-            echo file > "${SESSION_DIR}/state_saved"
-        fi
-    fi
+    cg_state_saved "$SESSION_DIR" && SAVED=yes
+    [ -s "${SESSION_DIR}/session-state.md" ] && STATE_CHARS=$(wc -c < "${SESSION_DIR}/session-state.md" | tr -d ' ')
     cg_log "$SESSION_ID" "$SESSION_DIR" 0 compaction 0 "saved=${SAVED} state_chars=${STATE_CHARS}"
-    touch "${SESSION_DIR}/cycle"
-    rm -f "${SESSION_DIR}/calls" "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded"
+    cg_close_cycle "$SESSION_DIR"
+    rm -f "${SESSION_DIR}/calls" "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded" "${SESSION_DIR}/saved_call"
 fi
 
 # ── Clean this session's state files ──

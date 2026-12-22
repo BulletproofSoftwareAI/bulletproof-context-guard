@@ -122,7 +122,7 @@ def load_config():
         return {"level_1_distance": 30, "level_2_distance": 15, "level_3_distance": 7, "level_4_distance": 3}
 
 
-_DYNAMIC_THRESHOLD_DEFAULTS = {"log_entries": 10, "fallback": 16, "max_sample_remaining": 30}
+_DYNAMIC_THRESHOLD_DEFAULTS = {"log_entries": 10, "fallback": "auto", "max_sample_remaining": 30}
 
 
 def load_dynamic_threshold_config():
@@ -564,7 +564,14 @@ def analyze_cache(transcript_path):
         return None
 
 
-def determine_escalation_tier(remaining_pct, config):
+def window_label(size):
+    """Same form as the status line writes into compaction.log."""
+    if size >= 1000000:
+        return f"{size // 1000000}M"
+    return f"{size // 1000}K" if size >= 1000 else str(size)
+
+
+def determine_escalation_tier(remaining_pct, config, window_size=None):
     """Map remaining percentage to escalation tier.
 
     The compaction threshold follows the same rules as statusline.sh §2a:
@@ -581,7 +588,10 @@ def determine_escalation_tier(remaining_pct, config):
     """
     dt = load_dynamic_threshold_config()
     max_sample = dt["max_sample_remaining"]
+    label = window_label(window_size) if window_size else None
     compact_threshold = dt["fallback"]
+    if compact_threshold == "auto":  # about 33k tokens below the window, as statusline.sh
+        compact_threshold = (3300000 + window_size // 2) // window_size if window_size else 16
     compaction_log = STATE_DIR / "compaction.log"
     if compaction_log.exists():
         try:
@@ -592,6 +602,9 @@ def determine_escalation_tier(remaining_pct, config):
         for line in lines:
             if "remaining=" not in line:
                 continue
+            taken = re.search(r" window=(\d+[KM]?)", line)
+            if label and taken and taken.group(1) != label:
+                continue  # another window size: the same point is another percentage
             try:
                 val = int(line.split("remaining=")[1].split()[0])
             except (ValueError, IndexError):
@@ -683,7 +696,7 @@ def handle_context_budget(params):
     tokens_used = _tokens_used(cw)
 
     compartments = estimate_compartments(session_data)
-    escalation = determine_escalation_tier(remaining_pct, config)
+    escalation = determine_escalation_tier(remaining_pct, config, window_size if isinstance(window_size, int) and window_size > 0 else None)
     cache = analyze_cache(session_data.get("transcript_path", ""))
 
     result = {

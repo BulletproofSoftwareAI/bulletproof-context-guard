@@ -3,7 +3,8 @@
 #
 # Each level announces ONCE when the session climbs into it, then stays silent.
 # The state save is asked for once per compaction cycle, at the first level from
-# L2 up that finds nothing saved. At L4, if there is still no save after
+# L2 up that finds nothing saved; L4 asks for an update when the save is
+# UPDATE_AFTER calls old. At L4, if there is still no save after
 # REMIND_AFTER more calls, one reminder follows. Nothing after the state is saved.
 # Every text is re-read by every later call until compaction, so texts are short;
 # docs/HOW-TO-USE.md has the long version.
@@ -21,7 +22,8 @@ PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # shellcheck source=../hooks/state_dir.sh
 . "${PLUGIN_ROOT}/hooks/state_dir.sh"
 
-REMIND_AFTER=5
+REMIND_AFTER=5     # calls after the L4 announcement before the one reminder
+UPDATE_AFTER=40    # calls after a save before L4 asks for what changed since
 
 emit_warn() { # $1 = tier, $2 = trigger, $3 = message
     cg_log "$SESSION_ID" "$SESSION_DIR" "$1" "$2" "${#3}" "ctx=${RAW_TOKENS:-0} model=${MODEL_CTX}"
@@ -46,11 +48,18 @@ if cg_in_subagent "$INPUT"; then echo '{}'; exit 0; fi
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
 SESSION_ID=${SESSION_ID:-unknown}
 SESSION_ID=$(echo "$SESSION_ID" | tr -cd 'a-zA-Z0-9_-')
+SESSION_ID=${SESSION_ID:-unknown}
 SESSION_DIR="${STATE_DIR}/sessions/${SESSION_ID}"
 
 # If session dir doesn't exist yet (first tool use before statusline runs), allow
 [ ! -d "$SESSION_DIR" ] && echo '{}' && exit 0
+cg_adopt_session "$SESSION_DIR"
 printf . >> "${SESSION_DIR}/calls"
+STATE_FILE="${SESSION_DIR}/session-state.md"
+# Remember at which call the state was last written (no forks unless it changed).
+if [ -s "$STATE_FILE" ] && { [ ! -e "${SESSION_DIR}/saved_call" ] || [ "$STATE_FILE" -nt "${SESSION_DIR}/saved_call" ]; }; then
+    cg_calls "$SESSION_DIR" > "${SESSION_DIR}/saved_call"
+fi
 
 # ── Read model and window info from last statusline raw dump ──
 # The tiers are computed against the EFFECTIVE auto-compact window, so the label
@@ -63,14 +72,11 @@ if [ -f "${SESSION_DIR}/raw" ]; then
 
     RAW_TOKENS=$(jq -r '((.context_window.total_input_tokens // 0) + (.context_window.total_output_tokens // 0))' < "${SESSION_DIR}/raw" 2>/dev/null)
 
-    # Prefer statusline's rebased effective window, fingerprint-gated on the
-    # token count so an effective file from an earlier turn is ignored.
+    # The window statusline measured against. No freshness check: `raw` is written
+    # a moment before `effective`, and the window does not change between the two.
     if [ -f "${SESSION_DIR}/effective" ]; then
-        EFF_TOKENS=$(jq -r '.tokens // -1' < "${SESSION_DIR}/effective" 2>/dev/null)
-        if [ -n "$RAW_TOKENS" ] && [ "$EFF_TOKENS" = "$RAW_TOKENS" ] 2>/dev/null; then
-            EFF_WINDOW=$(jq -r '.effective_window // empty' < "${SESSION_DIR}/effective" 2>/dev/null)
-            [ -n "$EFF_WINDOW" ] && [ "$EFF_WINDOW" -gt 0 ] 2>/dev/null && WINDOW_SIZE="$EFF_WINDOW"
-        fi
+        EFF_WINDOW=$(jq -r '.effective_window // empty' < "${SESSION_DIR}/effective" 2>/dev/null)
+        [ -n "$EFF_WINDOW" ] && [ "$EFF_WINDOW" -gt 0 ] 2>/dev/null && WINDOW_SIZE="$EFF_WINDOW"
     fi
 
     if [ "$WINDOW_SIZE" != "-1" ] && [ "$WINDOW_SIZE" -gt 0 ] 2>/dev/null; then
@@ -84,6 +90,8 @@ if [ -f "${SESSION_DIR}/raw" ]; then
     fi
 fi
 MODEL_CTX="${MODEL_DISPLAY} (${WINDOW_LABEL} window)"
+WINDOW_NOTE=""
+[ "$WINDOW_LABEL" != "unknown" ] && WINDOW_NOTE=", ${WINDOW_LABEL} window"
 
 # ── Tier distances quoted in the messages ──
 # Read from plugin.json exactly as statusline.sh does, so a tuned
@@ -108,12 +116,15 @@ CURRENT_NOTIFIED=0
 [ -f "${SESSION_DIR}/notified" ] && CURRENT_NOTIFIED=$(cat "${SESSION_DIR}/notified" 2>/dev/null)
 CURRENT_NOTIFIED=${CURRENT_NOTIFIED:-0}
 
-STATE_FILE="${SESSION_DIR}/session-state.md"
 SAVE_ASK="In your next step, with your other tool calls, write task, findings, next steps and key paths to ${STATE_FILE}"
 
-# A file left from an earlier cycle would make a new Write fail (Claude Code
-# refuses to overwrite a file it has not read), so it is moved aside, not deleted.
-make_room() { [ -s "$STATE_FILE" ] && mv -f "$STATE_FILE" "${SESSION_DIR}/session-state.prev.md"; }
+# Where L4 began: call number and context size. The reminder waits for a later
+# model step, not only for more calls, because a parallel batch is one step.
+note_l4() {
+    [ -e "${SESSION_DIR}/l4_reminded" ] && return 0
+    printf '%s %s\n' "$(cg_calls "$SESSION_DIR")" "${RAW_TOKENS:-0}" > "${SESSION_DIR}/l4_call.$$" \
+        && mv -f "${SESSION_DIR}/l4_call.$$" "${SESSION_DIR}/l4_call"
+}
 
 # ── A. New escalation: announce once ──
 # statusline writes `level` when context climbs into a higher tier. The rename is
@@ -124,14 +135,20 @@ if mv "${SESSION_DIR}/level" "${SESSION_DIR}/level.claimed" 2>/dev/null; then
     case "$LEVEL" in 1|2|3|4) ;; *) echo '{}'; exit 0 ;; esac
     load_distances
     DIST_VAR="L${LEVEL}_DIST"
-    PREFIX="CONTEXT GUARD [≤${!DIST_VAR}% to compaction, ${WINDOW_LABEL} window]:"
-    [ "$LEVEL" = 4 ] && cg_calls "$SESSION_DIR" > "${SESSION_DIR}/l4_call"
+    PREFIX="CONTEXT GUARD [≤${!DIST_VAR}% to compaction${WINDOW_NOTE}]:"
+    SINCE_SAVE=0
+    if [ "$LEVEL" = 4 ]; then
+        note_l4
+        SAVED_AT=$(cat "${SESSION_DIR}/saved_call" 2>/dev/null)
+        case "$SAVED_AT" in ''|*[!0-9]*) ;; *) SINCE_SAVE=$(($(cg_calls "$SESSION_DIR") - SAVED_AT)) ;; esac
+    fi
     if [ "$LEVEL" = 1 ]; then
         MSG="Save context: delegate broad searches, read files in parts, cap search output, summarize instead of quoting. Keep working; no need to tell the user."
+    elif [ "$SINCE_SAVE" -ge "$UPDATE_AFTER" ]; then
+        MSG="State was saved ${SINCE_SAVE} calls ago. With your other tool calls, add what changed since to ${STATE_FILE}. Keep working; compaction is next. No need to tell the user."
     elif cg_state_saved "$SESSION_DIR"; then
         MSG="State is saved. Compaction is the expected handoff. Keep working, keep outputs and subagent replies short; no need to tell the user."
     else
-        make_room
         MSG="${SAVE_ASK} (no confirmation needed). Keep working; compaction resumes from it. No need to tell the user."
     fi
     emit_warn "$LEVEL" "new-escalation" "${PREFIX} ${MSG}"
@@ -139,11 +156,16 @@ if mv "${SESSION_DIR}/level" "${SESSION_DIR}/level.claimed" 2>/dev/null; then
 fi
 
 # ── B. L4 and still not saved: one reminder, then silence ──
-if [ "$CURRENT_NOTIFIED" -ge 4 ] && [ -f "${SESSION_DIR}/l4_call" ] && ! cg_state_saved "$SESSION_DIR"; then
-    SINCE=$(($(cg_calls "$SESSION_DIR") - $(cat "${SESSION_DIR}/l4_call" 2>/dev/null || echo 0)))
-    if [ "$SINCE" -ge "$REMIND_AFTER" ] && mv "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded" 2>/dev/null; then
+if [ "$CURRENT_NOTIFIED" -ge 4 ] && [ ! -e "${SESSION_DIR}/l4_reminded" ] && ! cg_state_saved "$SESSION_DIR"; then
+    [ -e "${SESSION_DIR}/l4_call" ] || note_l4    # session updated while already at L4
+    L4_AT=""; L4_TOKENS=""
+    read -r L4_AT L4_TOKENS 2>/dev/null < "${SESSION_DIR}/l4_call"
+    case "$L4_AT" in ''|*[!0-9]*) echo '{}'; exit 0 ;; esac   # a parallel call took it
+    if [ $(($(cg_calls "$SESSION_DIR") - L4_AT)) -ge "$REMIND_AFTER" ] \
+       && { [ "${RAW_TOKENS:-0}" = 0 ] || [ "${RAW_TOKENS:-0}" != "$L4_TOKENS" ]; } \
+       && mv "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded" 2>/dev/null; then
         load_distances
-        emit_warn 4 "unsaved-reminder" "CONTEXT GUARD [≤${L4_DIST}% to compaction, ${WINDOW_LABEL} window]: State is still not saved. ${SAVE_ASK}, then keep working."
+        emit_warn 4 "unsaved-reminder" "CONTEXT GUARD [≤${L4_DIST}% to compaction${WINDOW_NOTE}]: State is still not saved. ${SAVE_ASK}, then keep working."
         exit 0
     fi
 fi

@@ -9,7 +9,7 @@
   "configuration": {
     "dynamic_threshold": {
       "log_entries": 10,
-      "fallback": 16,
+      "fallback": "auto",
       "max_sample_remaining": 30
     },
     "thresholds": {

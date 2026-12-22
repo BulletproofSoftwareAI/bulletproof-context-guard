@@ -29,10 +29,11 @@ text()    { hook "${1:-Read}" | jq -r '.hookSpecificOutput.additionalContext // 
 compact() { printf '{"session_id":"%s","hook_event_name":"PreCompact","trigger":"auto"%s}' "$SID" "$(agent_part)" | bash "${PLUGIN_ROOT}/hooks/pre_compact.sh"; }
 start()   { printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"%s"%s}' "$SID" "$1" "$(agent_part)" | bash "${PLUGIN_ROOT}/hooks/session_start.sh"; }
 resume()  { start compact | jq -r '.hookSpecificOutput.additionalContext // ""'; }
-fresh()   { SID="$1"; AGENT=""; start startup >/dev/null; }
+# The learned point is pinned at 16% remaining so the levels fall at fixed figures.
+pin()     { printf '[t] [pin] remaining=16\n[t] [pin] remaining=16\n' > "${STATE_DIR}/compaction.log"; }
+fresh()   { SID="$1"; AGENT=""; start startup >/dev/null; pin; }
 save()    { printf 'state of %s\n' "$SID" > "$(dir)/session-state.md"; }
-# Make everything written so far look older than what follows (mtime is in seconds).
-age()     { find "$(dir)" -type f -exec touch -t 202001010000 {} +; }
+step()    { sl "$1"; }   # a later model step at the same level
 count()   { local i n=0; for ((i = 0; i < $1; i++)); do [ -n "$(text Bash)" ] && n=$((n + 1)); done; echo "$n"; }
 asks()    { grep -qF "$(dir)/session-state.md" <<< "$1" && echo asks || echo quiet; }
 
@@ -59,13 +60,25 @@ echo "3. not saved: the 3% level asks, then exactly one reminder"
 fresh cost-unsaved
 sl 21; check "7% level asks while nothing is saved" "$(asks "$(text)")" asks
 sl 18; check "3% level asks while nothing is saved" "$(asks "$(text)")" asks
-check "one reminder in the next 40 calls" "$(count 40)" 1
+check "no reminder inside the same model step (parallel calls)" "$(count 12)" 0
+step 17; check "one reminder in the next 40 calls" "$(count 40)" 1
+sl 60; sl 60; sl 17; text >/dev/null; step 16; check "no second reminder after falling and climbing again" "$(count 12)" 0
 fresh cost-saved-late
-sl 18; text >/dev/null; save
+sl 18; text >/dev/null; save; step 17
 check "no reminder once the file is written, without a confirm call" "$(count 40)" 0
 fresh cost-empty
-sl 18; text >/dev/null; : > "$(dir)/session-state.md"
+sl 18; text >/dev/null; : > "$(dir)/session-state.md"; step 17
 check "an empty file is not a save" "$(count 40)" 1
+
+fresh cost-stale
+sl 28; text >/dev/null; save; count 45 >/dev/null
+sl 18; T=$(text); check "3% level asks for an update of a save 45 calls old" "$(asks "$T")" asks
+grep -q 'saved 4[0-9] calls ago' <<< "$T" && pass "and says how old it is" || fail "age" "$T"
+check "asked once" "$(count 12)" 0
+fresh cost-parallel; sl 18
+IN=$(printf '{"session_id":"%s","tool_name":"Read"}' "$SID")
+for I in 1 2 3 4 5 6; do bash "${PLUGIN_ROOT}/hooks/warn.sh" <<< "$IN" > "${STATE_DIR}/par.$I" & done; wait
+check "six parallel calls: one announcement" "$(cat "${STATE_DIR}"/par.* | grep -c 'CONTEXT GUARD')" 1
 
 echo "4. subagents: no text, and the main thread keeps its warning and state"
 fresh cost-sub
@@ -81,20 +94,39 @@ check "main thread still gets its warning" "$(asks "$(text)")" asks
 
 echo "5. a save counts for its own compaction cycle only"
 fresh cost-cycle
-sl 28; text >/dev/null; save; age; compact
+sl 28; text >/dev/null; save; compact
 R=$(resume)
-check "resume points at the saved file" "$(asks "$R")" asks
+check "resume points at the saved file" "$(cat "$(grep -oE '/[^ ]*/session-state[a-z.]*\.md' <<< "$R" | head -1)" 2>/dev/null)" "state of cost-cycle"
 grep -qi 'no state was saved' <<< "$R" && fail "good resume" "$R" || pass "resume says nothing about a missing save"
 sl 28; check "next cycle asks again" "$(asks "$(text)")" asks
-[ -e "$(dir)/session-state.md" ] && fail "old file moved aside" "still in the way of a new Write" || pass "old file moved aside, a new Write is not refused"
-check "the old state is kept" "$(cat "$(dir)/session-state.prev.md" 2>/dev/null)" "state of cost-cycle"
+check "asking again leaves the resumed state where the model was sent" "$(cat "$(dir)/session-state.resume.md" 2>/dev/null)" "state of cost-cycle"
+[ -e "$(dir)/session-state.md" ] && fail "path is free" "an old file would make a new Write fail" || pass "path is free for a new Write"
 compact; grep -qi 'no state was saved' <<< "$(resume)" && pass "a cycle without a save says so" || fail "degraded resume" "not reported"
+
+fresh cost-stale-render
+sl 18; save; compact; sl 18
+check "a late render before the resume leaves no warning behind" "$(resume >/dev/null; text)" ""
+fresh cost-aborted
+sl 28; text >/dev/null; save; compact            # PreCompact ran, no compaction followed
+sl 28; check "after an aborted compaction the state is asked for again" "$(asks "$(text)")" asks
+compact; grep -qi 'no state was saved' <<< "$(resume)" && pass "and an old state is not sold as this cycle's" || fail "aborted" "claimed as saved"
+fresh cost-idle; sl 28; save; touch -t "$(date -v-2d +%Y%m%d%H%M 2>/dev/null || date -d '2 days ago' +%Y%m%d%H%M)" "$(dir)"/* "$(dir)"
+IDLE=$(dir); fresh cost-other
+check "a session idle for two days keeps its saved state" "$(cat "$IDLE/session-state.md" 2>/dev/null)" "state of cost-idle"
+SID="cost-old"; mkdir -p "$(dir)"; echo x > "$(dir)/raw"; touch -t 202001010000 "$(dir)/raw" "$(dir)"; OLD=$(dir); fresh cost-other2
+check "an old directory without state is still pruned" "$([ -e "$OLD" ] && echo there || echo gone)" gone
+
+pin; SID="cost-39"; AGENT=""; mkdir -p "$(dir)"; save       # as 3.9 left it: file of an earlier cycle
+sl 18; check "a state file from before the update does not count as saved" "$(asks "$(text)")" asks
+check "and is kept" "$(cat "$(dir)/session-state.prev.md" 2>/dev/null)" "state of cost-39"
+fresh cost-clear; save; start clear >/dev/null
+sl 28; check "after /clear the old state does not count" "$(asks "$(text)")" asks
 
 echo "6. two sessions save, each reads its own"
 fresh cost-one; sl 28; T1=$(text); save; fresh cost-two; sl 28; T2=$(text); save
 for S in one two; do
-    SID="cost-$S"; age; compact; R=$(resume)
-    F=$(grep -oE "/[^ ]*/session-state\.md" <<< "$R" | head -1)
+    SID="cost-$S"; compact; R=$(resume)
+    F=$(grep -oE "/[^ ]*/session-state[a-z.]*\.md" <<< "$R" | head -1)
     check "session $S resumes from its own state" "$(cat "$F" 2>/dev/null)" "state of cost-$S"
 done
 grep -qE "session-state'|session-state\"" <<< "$T1$T2" && fail "shared key" "still asks for the key all sessions share" || pass "no save goes to the key all sessions share"
@@ -103,7 +135,6 @@ grep -q "memory_scratch" <<< "$(resume)" && pass "a save confirmed under the old
 grep -q "memory_scratch" <<< "$(resume)" && fail "old key" "mentioned more than once" || pass "the old key is read once only"
 
 echo "7. texts are short (path not counted)"
-rm -f "${STATE_DIR}/compaction.log"   # back to the default threshold
 LONG=""
 for S in saved unsaved; do for L in 28 21 18 40; do
     fresh "cost-len-$S-$L"; [ "$S" = saved ] && save
@@ -114,8 +145,7 @@ done; done
 check "at most 260 characters with prefix, all say keep working" "$LONG" ""
 
 echo "8. the guard counts its own cost"
-rm -f "${STATE_DIR}/compaction.log"
-fresh cost-audit; sl 28; text >/dev/null; save; count 9 >/dev/null; age; compact; resume >/dev/null
+fresh cost-audit; sl 28; text >/dev/null; save; count 9 >/dev/null; compact; resume >/dev/null
 LINE=$(grep '\[cost-audit\]' "${STATE_DIR}/warnings.log" | grep 'tier=2')
 grep -qE ' chars=[0-9]+ call=1( |$)' <<< "$LINE" && pass "message size and position logged" || fail "log" "$LINE"
 grep '\[cost-audit\]' "${STATE_DIR}/warnings.log" > "${STATE_DIR}/w" && mv "${STATE_DIR}/w" "${STATE_DIR}/warnings.log"
@@ -124,7 +154,7 @@ A=$(PATH="${STATE_DIR}/fakebin:$PATH" CLAUDE_CONFIG_DIR="${STATE_DIR}/cfg" pytho
 grep -q '^- Messages: 2 ' <<< "$A" && pass "audit counts both messages" || fail "audit messages" "$(grep -i 'message' <<< "$A")"
 grep -qE '^- State saves: 1 in 1 compactions?' <<< "$A" && pass "audit counts the save" || fail "audit saves" "$(grep -i 'save' <<< "$A")"
 C=$(sed -n 's/.* chars=\([0-9]*\) .*/\1/p' <<< "$LINE")
-grep -q "re-read at most ~$(python3 -c "print(f'{int((${C:-0}*9)/3.5):,}')") tokens" <<< "$A" && pass "re-read cost = size x later calls" || fail "re-read" "$(grep -i 're-read' <<< "$A")"
+grep -q "re-read about ~$(python3 -c "print(f'{int((${C:-0}*9)/3.5):,}')") tokens" <<< "$A" && pass "re-read cost = size x later calls" || fail "re-read" "$(grep -i 're-read' <<< "$A")"
 [ -e "${STATE_DIR}/called" ] && fail "model call" "audit started claude" || pass "no model call"
 
 echo ""

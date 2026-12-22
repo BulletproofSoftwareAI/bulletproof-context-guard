@@ -34,7 +34,7 @@ distances (configurable in `plugin.json`):
 | Tier | Label | Fires when distance ≤ | Guidance injected |
 |------|-------|----------------------|-------------------|
 | L1 | LOW | 30% | Optimize usage — delegate to subagents, use `offset`/`limit` on Read, cap Grep results, summarize instead of quoting. |
-| L2 | MEDIUM | 15% | Write the session state to `session-state.md`, along with other tool calls; keep working. |
+| L2 | MEDIUM | 15% | Not saved in this cycle: write the session state to `session-state.md`, along with other tool calls. Keep working. |
 | L3 | HIGH | 7% | State saved: just keep working. Not saved: the same request again. |
 | L4 | CRITICAL | 3% | As L3; if the state is still not saved after 5 more tool calls, one reminder. |
 

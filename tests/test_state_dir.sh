@@ -64,10 +64,10 @@ CFG3="${SANDBOX}/cfg3"
 printf '{"session_id":"mig-%s","source":"startup"}' "$$" \
     | CLAUDE_CONFIG_DIR="$CFG3" bash "${P3}/hooks/session_start.sh" >/dev/null 2>&1
 NEW="${CFG3}/context-guard/state"
-if grep -q 'legacy' "${NEW}/compaction.log" 2>/dev/null \
+if grep -q 'legacy' "${NEW}/compaction-before-3.10.log" 2>/dev/null \
    && [ -f "${NEW}/.migrated-from-plugin-root" ] \
    && [ -f "${P3}/state/compaction.log" ]; then
-    pass "compaction.log copied, marker written, legacy dir left in place"
+    pass "compaction.log copied (then set aside as pre-3.10 samples), marker written, legacy dir left in place"
 else
     fail "migration" "new=$(ls -A "$NEW" 2>/dev/null | tr '\n' ' ')"
 fi
@@ -111,7 +111,7 @@ make_plugin "${CACHE}/3.8.0"
 CFG6="${SANDBOX}/cfg6"
 printf '{"session_id":"cache-%s","source":"startup"}' "$$" \
     | CLAUDE_CONFIG_DIR="$CFG6" bash "${CACHE}/3.8.0/hooks/session_start.sh" >/dev/null 2>&1
-if grep -q 'prev-version' "${CFG6}/context-guard/state/compaction.log" 2>/dev/null; then
+if grep -q 'prev-version' "${CFG6}/context-guard/state/compaction-before-3.10.log" 2>/dev/null; then
     pass "3.7.0 cache state carried into the shared state dir"
 else
     fail "cache migration" "$(ls -A "${CFG6}/context-guard/state" 2>/dev/null | tr '\n' ' ')"
@@ -131,11 +131,11 @@ mkdir -p "${CFG4B}/context-guard/state"
 printf '[t] [preexisting] remaining=15\n' > "${CFG4B}/context-guard/state/compaction.log"
 printf '{"session_id":"mig4b-%s","source":"startup"}' "$$" \
     | CLAUDE_CONFIG_DIR="$CFG4B" bash "${P4B}/hooks/session_start.sh" >/dev/null 2>&1
-if grep -q 'preexisting' "${CFG4B}/context-guard/state/compaction.log" \
-   && ! grep -q 'legacy4b' "${CFG4B}/context-guard/state/compaction.log"; then
+if grep -q 'preexisting' "${CFG4B}/context-guard/state/compaction-before-3.10.log" \
+   && ! grep -q 'legacy4b' "${CFG4B}/context-guard/state/compaction-before-3.10.log"; then
     pass "existing compaction.log kept on first migration"
 else
-    fail "first-run overwrite" "$(cat "${CFG4B}/context-guard/state/compaction.log")"
+    fail "first-run overwrite" "$(cat "${CFG4B}/context-guard/state/compaction-before-3.10.log")"
 fi
 
 # ── Test 7: statusline (outside plugin context) and MCP server see the same session ──
@@ -238,13 +238,13 @@ printf '{"session_id":"stale-%s","source":"startup"}' "$$" \
     | CLAUDE_CONFIG_DIR="$CFG10" bash "${CACHE10}/3.8.0/hooks/session_start.sh" >/dev/null 2>&1
 NEW10="${CFG10}/context-guard/state"
 M10="${NEW10}/.migrated-from-plugin-root"
-if grep -q '\[live\]' "${NEW10}/compaction.log" 2>/dev/null \
+if grep -q '\[live\]' "${NEW10}/compaction-before-3.10.log" 2>/dev/null \
    && [ ! -e "${NEW10}/sessions/old/raw" ] \
    && grep -q "migrated from: ${CACHE10}/3.7.0/state " "$M10" 2>/dev/null \
    && grep -q "skipped (older activity): ${CACHE10}/3.0.0/state " "$M10" 2>/dev/null; then
     pass "3.7.0 (newest activity) imported alone; 3.0.0 skipped and logged"
 else
-    fail "stale candidate" "compaction=$(cat "${NEW10}/compaction.log" 2>/dev/null) stale-raw=$([ -e "${NEW10}/sessions/old/raw" ] && echo copied || echo absent) marker=$(tr '\n' '|' < "$M10" 2>/dev/null)"
+    fail "stale candidate" "compaction=$(cat "${NEW10}/compaction-before-3.10.log" 2>/dev/null) stale-raw=$([ -e "${NEW10}/sessions/old/raw" ] && echo copied || echo absent) marker=$(tr '\n' '|' < "$M10" 2>/dev/null)"
 fi
 
 echo ""

@@ -253,8 +253,8 @@ def guard_cost(window_days):
 
     A message is paid for once when it arrives and again with every later call
     until the next compaction. The log holds the main thread's tool-call number
-    of each message; tool calls sent in parallel share one model call, so the
-    re-read figure is an upper bound."""
+    of each message, which stands in for model calls: parallel tool calls share
+    one, and a reply without a tool call is not seen."""
     cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - window_days * 86400))
     base = state_dir()
     r = Counter()
@@ -308,7 +308,8 @@ def guard_cost_lines(window_days):
     tok = lambda chars: f"~{int(chars / CHARS_PER_TOKEN):,}"
     lines = [f"## What context-guard itself cost ({window_days} days)", "",
              f"- Messages: {r['messages']} ({tok(r['chars'])} tokens once, "
-             f"re-read at most {tok(r['reread'])} tokens until the next compaction)",
+             f"re-read about {tok(r['reread'])} tokens until the next compaction; a session that "
+             f"ended without one counts only while its directory exists)",
              f"- State saves: {r['saves']} in {r['compactions']} compactions "
              f"({tok(r['save_chars'])} tokens written; a save sent on its own instead of with "
              f"other tool calls also re-reads the context, at most ~{r['save_ctx']:,} tokens in all)"]

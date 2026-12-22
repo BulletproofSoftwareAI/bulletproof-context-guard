@@ -89,7 +89,7 @@ Since 3.8.0 runtime state lives **outside** the plugin, in
 `CONTEXT_GUARD_STATE_DIR`), so plugin updates keep it:
 
 - `sessions/<session_id>/` — per-session `raw` telemetry, `effective`, `level`,
-  `notified`, `velocity`, `deesc`, `state_saved`, and the `session-state.md` fallback.
+  `notified`, `velocity`, `deesc`, `calls`, and the saved state (`session-state*.md`).
 - `telemetry/` — structured JSON events for downstream consumers.
 - `compaction.log` — auto-compaction samples feeding the dynamic threshold.
 - `compaction-skipped.log` — manual/early `/compact` events (audit only).

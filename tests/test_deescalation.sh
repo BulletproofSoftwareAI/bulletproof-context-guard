@@ -151,9 +151,13 @@ calls() { # $1 = number of tool calls; prints the last hook output
     printf '%s' "$out"
 }
 echo 4 > "${SESSION_DIR}/level"
-AT_L4=$(calls 6)                    # announcement + 5 = reminder
+calls 5 >/dev/null                  # announcement and 4 more calls
+run_statusline "$(make_input 3 971000 1000000)"   # a later model step
+AT_L4=$(calls 1)                    # due now
+rm -f "${SESSION_DIR}/l4_reminded"
 echo 4 > "${SESSION_DIR}/level"     # a second climb into L4
 calls 5 >/dev/null                  # the next call would remind
+run_statusline "$(make_input 3 972000 1000000)"
 run_statusline "$(make_input 80 200000 1000000)"
 run_statusline "$(make_input 80 200000 1000000)"
 AFTER=$(calls 1)

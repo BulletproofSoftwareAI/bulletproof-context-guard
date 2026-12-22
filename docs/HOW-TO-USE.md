@@ -38,8 +38,9 @@ session crosses into a higher tier. Each tier fires **once**:
 - **L2 (≤15%)** — write the session state (task, findings, next steps, key paths) to the
   session's state file, along with other tool calls, and keep working.
 - **L3 (≤7%)** — state saved: keep working. Not saved: the same request.
-- **L4 (≤3%)** — as L3, and auto-compaction is next. If the state is still not saved after
-  5 more tool calls, one reminder follows. **No tool is ever refused.**
+- **L4 (≤3%)** — as L3, and auto-compaction is next. A save more than 40 tool calls old:
+  one request to add what changed since. If the state is still not saved after
+  5 more tool calls and a new model step, one reminder follows. **No tool is ever refused.**
 
 Once the state is saved nothing more is asked until the next compaction. Tool calls made
 inside a subagent get no message and do not use up the main thread's (this needs a Claude
@@ -62,10 +63,21 @@ The messages say that the user need not be told; you see the same text as a syst
 
 ### How a save is recognized
 
-There is no confirm step. The state counts as saved when `session-state.md` is not empty
-and is newer than the last compaction. A file from an earlier cycle does not count; when a
-new save is asked for it is renamed to `session-state.prev.md`. The older marker
-(`echo saved > …/state_saved`) is still accepted.
+There is no confirm step: a non-empty `session-state.md` is the save. At compaction it is
+renamed to `session-state.resume.md`, which the resume message names, so the next cycle
+starts without one.
+
+The default state directory is under `~/.claude`, which Claude Code protects: outside
+`bypassPermissions` mode the write can bring up a permission prompt. If it is refused the
+session simply continues from the summary. To avoid the prompt, set
+`CONTEXT_GUARD_STATE_DIR` to a directory outside `~/.claude` and allow writes there.
+
+### How much a save is worth
+
+Little, as far as it was measured. In 300 main-session compactions of one user, 209 had a
+save before them, and in 24 of those (11%) the saved state was read within the next 15 tool
+calls. Claude Code writes its own summary at every compaction and the work mostly continues
+from that. This is why the save is asked for once and never in a call of its own.
 
 ## Compaction recovery
 

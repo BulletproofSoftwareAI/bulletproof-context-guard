@@ -62,7 +62,7 @@ All escalation guidance is non-blocking and instructs the model to carry on work
 ### 3. Design and Safety Properties
 
 * **Compaction-Friendly Non-Blocking Architecture:** Since v3.7, the plugin no longer denies subagent dispatches or instructs the model to pause/stop sessions. By encouraging continuous operation into auto-compaction, it allows Claude Code’s built-in state handoff mechanisms to function as intended.
-* **Dynamic Threshold Calibration and Anti-Poisoning:** The compaction boundary is learned dynamically from the last 10 auto-compaction samples in `compaction.log` (default fallback is 16%). Manual `/compact` commands executed at high remaining context headroom (e.g., 94% remaining) are filtered out via `max_sample_remaining` (30%) and logged separately to prevent threshold inflation ("threshold poisoning").
+* **Dynamic Threshold Calibration and Anti-Poisoning:** The compaction boundary is learned dynamically from the last 10 auto-compaction samples in `compaction.log` (until then: 33k tokens below the window). Manual `/compact` commands executed at high remaining context headroom (e.g., 94% remaining) are filtered out via `max_sample_remaining` (30%) and logged separately to prevent threshold inflation ("threshold poisoning").
 * **Tier Hysteresis and Silent De-escalation:** If context usage drops without triggering a compaction (such as micro-compactions or transient velocity bursts), the enforced tier drops only after `thresholds.deescalate_confirm` (default 2) consecutive lower readings. Tier de-escalation occurs silently without re-announcing warnings.
 * **Runtime State Isolation:** All runtime state is kept outside the plugin installation directory in `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state` (configurable via `CONTEXT_GUARD_STATE_DIR`). This prevents marketplace updates from wiping learned compaction thresholds, telemetry, or warning histories. Legacy state directories from pre-3.8 versions are migrated once automatically.
 * **Input Containment & Path Validation:** The MCP server strictly validates the untrusted `session_id` argument. It requires a single plain path segment (`[A-Za-z0-9._-]`, no leading dot) resolving strictly inside the `sessions/` directory. Outward symlinks, absolute paths, and parent path traversals (`../`) are refused to prevent arbitrary file reading or writing.
@@ -148,7 +148,7 @@ Executes `scripts/context-audit.py` to evaluate pre-prompt context loading:
 | `thresholds.deescalate_confirm` | `2` | Consecutive lower readings required before tier de-escalates. |
 | `velocity.escalation_rate` | `5` | Burn-rate drop (%/turn over 3 readings) triggering +1 tier escalation. |
 | `dynamic_threshold.log_entries` | `10` | Recent auto-compaction samples averaged for threshold learning. |
-| `dynamic_threshold.fallback` | `16` | Compaction threshold percentage used when no samples exist. |
+| `dynamic_threshold.fallback` | `"auto"` | Compaction point used when no samples exist for this window: 33k tokens below it. |
 | `dynamic_threshold.max_sample_remaining` | `30` | Maximum remaining percentage accepted for auto-compaction samples. |
 | `retention.warnings_log_max_bytes` | `1048576` | Size boundary (1 MB) for rotating `warnings.log` and `compaction-skipped.log`. |
 | `retention.telemetry_max_age_days` | `7` | Retention window in days for pruning old telemetry JSON files on `SessionStart`. |

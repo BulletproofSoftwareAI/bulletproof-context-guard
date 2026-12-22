@@ -300,10 +300,10 @@ printf '{"session_id":"%s","context_window":{"used_percentage":60,"remaining_per
 for _ in 1 2 3 4 5 6 7 8 9 10; do echo "[t] [x] remaining=94 model=x window=200K"; done > "${STATE_DIR}/compaction.log"
 OUT=$(call_with_session "\"${POISON_SESSION}\"")
 rm -f "${STATE_DIR}/compaction.log" "${POISON_DIR}/raw"; rmdir "$POISON_DIR" 2>/dev/null
-# Every sample is above max_sample_remaining (30), so the fallback (16) applies:
-# distance 40-16 = 24 → L1, exactly what statusline.sh computes.
-if echo "$OUT" | jq -e '.escalation.tier == 1 and .escalation.distance_to_compaction == 24' >/dev/null 2>&1; then
-    pass "remaining=94 samples rejected → L1 (distance 24), as the sensor does"
+# Every sample is above max_sample_remaining (30), so the fallback applies ("auto" at
+# 200K: 33k tokens = 17%): distance 40-17 = 23 → L1, exactly what statusline.sh computes.
+if echo "$OUT" | jq -e '.escalation.tier == 1 and .escalation.distance_to_compaction == 23' >/dev/null 2>&1; then
+    pass "remaining=94 samples rejected → L1 (distance 23), as the sensor does"
 else
     fail "MCP threshold poisoning" "$(echo "$OUT" | jq -c '.escalation' 2>/dev/null)"
 fi

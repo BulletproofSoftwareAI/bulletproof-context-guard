@@ -58,7 +58,7 @@ editing. `context_budget` reads `thresholds.level_N_distance` and the three
 | `thresholds.deescalate_confirm` | 2 | Consecutive lower readings required before the enforced tier falls (prevents flapping on a boundary). |
 | `velocity.escalation_rate` | 5 | Burn rate (remaining-% per turn, averaged over the last 3 readings; the window is fixed) that bumps the tier by one. |
 | `dynamic_threshold.log_entries` | 10 | Recent auto-compaction samples averaged into the threshold. |
-| `dynamic_threshold.fallback` | 16 | Threshold used before any sample exists. |
+| `dynamic_threshold.fallback` | `"auto"` | Compaction point (remaining-%) used before a sample for this window size exists. `"auto"`: 33k tokens below the window. A number fixes it. |
 | `dynamic_threshold.max_sample_remaining` | 30 | Samples above this remaining-% (manual `/compact`) are rejected. |
 | `retention.warnings_log_max_bytes` | 1048576 | `warnings.log` and `compaction-skipped.log` rotate at this size (one `.1` generation kept). |
 | `retention.telemetry_max_age_days` | 7 | Telemetry JSON older than this is pruned on `SessionStart`. |
@@ -74,14 +74,13 @@ after updating.
 
 Every model call re-reads the whole context, so where compaction happens decides far more
 tokens than anything this plugin says. context-guard does not change that point. To compact
-earlier, set Claude Code's own setting in `~/.claude/settings.json`; the status line and all
-tiers follow it:
+earlier, set Claude Code's own setting in `~/.claude/settings.json`:
 
 ```json
 { "autoCompactWindow": 235000 }
 ```
 
-Compaction starts a little below the window (about 467k was measured with a 500k window),
+Compaction runs about 33k tokens below the window (467k was measured with a 500k window),
 so 235000 compacts at roughly 200k. The minimum is 100000; remove the key to go back.
 
 Simulated on the recorded calls of 195 main sessions (78,100 calls), against compaction at
@@ -98,17 +97,26 @@ calls after each compaction):
 
 200k is the suggested value: below it the price gain stops while compactions multiply.
 Limits: a simulation from one user's sessions; what is lost in quality when a session is
-summarized more often was **not** measured. A window set per model with `/autocompact`, or
-for one launch with `--autocompact`, is not read by the status line, so its tiers would be
-measured against the wrong window; use the setting above or
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+summarized more often was **not** measured.
+
+### How the tiers find the window
+
+From Claude Code v2.1.336 on, the status line input gives usage as a percentage of the
+auto-compact window in force, and context-guard follows it: the default (400K on current 1M
+models), the settings files, `/autocompact` and `--autocompact`. Older versions report
+against the model window; there only the settings files and
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` are seen, not `/autocompact` or `--autocompact`.
+
+The compaction point is 33k tokens below that window until real compactions were recorded
+for the same window size; then their average is used. Samples from another window size are
+ignored, so changing the window needs no reset.
 
 ## Static audit
 
 `/context-guard:audit` (or `python3 <plugin>/scripts/context-audit.py`) reports what every
 session loads before the first prompt. It is read-only apart from the report it writes.
 The section "What context-guard itself cost" is computed from the plugin's own log,
-without a model call: messages and state saves, their tokens once, and an upper bound for
+without a model call: messages and state saves, their tokens once, and an estimate for
 re-reading them until the next compaction (3.5 characters per token).
 All settings are optional; with no config file it measures `CLAUDE.md`, the skill and
 agent listings and hooks, and skips the two optional sections.

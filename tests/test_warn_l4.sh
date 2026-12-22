@@ -33,6 +33,9 @@ trap cleanup EXIT
 pass() { PASS=$((PASS + 1)); printf '  ✓ %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); ERRORS+=("$1: $2"); printf '  ✗ %s — %s\n' "$1" "$2"; }
 
+next_step() { # a later model step: the status line has written another context size
+    jq '.context_window.total_input_tokens += 100' "${SESSION_DIR}/raw" > "${SESSION_DIR}/raw.t" && mv "${SESSION_DIR}/raw.t" "${SESSION_DIR}/raw"
+}
 run_warn() { # $1 = tool_name
     printf '{"session_id":"%s","tool_name":"%s"}' "$TEST_SESSION" "$1" \
         | bash "${PLUGIN_ROOT}/hooks/warn.sh"
@@ -118,6 +121,7 @@ echo ""
 echo "Test 3: L4 reminds once while unsaved, for any tool, and never refuses"
 SEQ=""; DENY=0; REMINDER=""
 for TOOL in Read Agent Task Bash Read Agent Bash Read; do
+    next_step
     OUT=$(run_warn "$TOOL")
     is_deny "$OUT" && DENY=1
     if [ "$OUT" = '{}' ]; then SEQ="${SEQ}."; else SEQ="${SEQ}R"; REMINDER="$OUT"; fi
@@ -243,7 +247,8 @@ for PAIR in 1:40 2:20 3:10 4:5; do
     run_tuned "Read" | grep -q "≤${DIST}% to compaction" || TUNED_MISS="${TUNED_MISS} L${LVL}-announce"
 done
 rm -f "${SESSION_DIR}/level"; echo 4 > "${SESSION_DIR}/notified"
-REM=""; for _ in 1 2 3 4 5; do REM="${REM}$(run_tuned "Read")"; done
+REM=""; rm -f "${SESSION_DIR}/l4_reminded"; echo 4 > "${SESSION_DIR}/level"; run_tuned "Read" >/dev/null
+for _ in 1 2 3 4 5; do next_step; REM="${REM}$(run_tuned "Read")"; done
 echo "$REM" | grep -q '≤5% to compaction' || TUNED_MISS="${TUNED_MISS} L4-reminder"
 rm -f "${TUNED_ROOT}/hooks/warn.sh" "${TUNED_ROOT}/hooks/state_dir.sh" "${TUNED_ROOT}/plugin.json"
 rmdir "${TUNED_ROOT}/hooks" "$TUNED_ROOT" 2>/dev/null

@@ -36,8 +36,9 @@ reports prompt-cache behaviour, and escalates through four warning tiers as the 
   context (`hookSpecificOutput.additionalContext`) as well as shown to you.
 - **Compaction-friendly by design** — every tier tells the model to save state and keep
   working *into* auto-compaction; nothing is refused.
-- **Cheap by design** — each level speaks once, the save is asked for once per compaction,
-  and subagents hear nothing. `/context-guard:audit` shows what the guard itself cost.
+- **Cheap by design** — each level speaks once, the save is asked for until it is there,
+  not after, and tool calls inside subagents get no message (Claude Code versions that send
+  `agent_id`). `/context-guard:audit` shows what the guard itself cost.
 - **Compaction recovery** — state-save verification and post-compaction resume. State is
   saved to a plain `session-state.md` file in the session's own state directory.
 - **Static session-load audit (optional)** — `/context-guard:audit` measures what every

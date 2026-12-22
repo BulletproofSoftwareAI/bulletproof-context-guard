@@ -14,7 +14,7 @@ All tunables are under the `configuration` key and are read live via `jq` by
 ```json
 {
   "configuration": {
-    "dynamic_threshold": { "log_entries": 10, "fallback": 16, "max_sample_remaining": 30 },
+    "dynamic_threshold": { "log_entries": 10, "fallback": "auto", "max_sample_remaining": 30 },
     "thresholds":        { "level_1_distance": 30, "level_2_distance": 15, "level_3_distance": 7, "level_4_distance": 3, "deescalate_confirm": 2 },
     "velocity":          { "escalation_rate": 5 },
     "retention":         { "warnings_log_max_bytes": 1048576, "telemetry_max_age_days": 7 }
@@ -30,7 +30,7 @@ All tunables are under the `configuration` key and are read live via `jq` by
 | `thresholds.level_4_distance` | 3 | L4 (CRITICAL) threshold. |
 | `velocity.escalation_rate` | 5 | Burn rate (remaining-% drop/turn, over a fixed window of the last 3 readings) that bumps the tier up by one. |
 | `dynamic_threshold.log_entries` | 10 | How many recent `compaction.log` samples are averaged into the threshold. |
-| `dynamic_threshold.fallback` | 16 | Threshold used when there is no usable `compaction.log` data. |
+| `dynamic_threshold.fallback` | `"auto"` | Threshold used when `compaction.log` has no sample for this window size: 33k tokens below the window, or a fixed percentage. |
 | `dynamic_threshold.max_sample_remaining` | 30 | Samples with remaining-% above this are rejected (and the computed threshold is clamped to it). Rejects manual/early `/compact` events. |
 | `thresholds.deescalate_confirm` | 2 | Consecutive lower readings before the enforced tier falls. |
 | `retention.warnings_log_max_bytes` | 1048576 | Rotation size for `warnings.log` and `compaction-skipped.log`. |
@@ -67,11 +67,12 @@ Before 3.8.0 this was `<plugin root>/state`; see
 | `sessions/<id>/notified` | statusline | Current enforced tier (can fall, see `deescalate_confirm`). |
 | `sessions/<id>/deesc` | statusline | Pending de-escalation counter. |
 | `sessions/<id>/velocity` | statusline | Up to 3 recent remaining-% samples for burn-rate. |
-| `sessions/<id>/state_saved` | pre_compact | The state was saved before this compaction; read and removed by `session_start.sh`. Also accepted when written by hand. |
-| `sessions/<id>/cycle` | pre_compact | Time of the last compaction; only a newer `session-state.md` counts as saved. |
+| `sessions/<id>/state_saved` | sessions up to 3.9 | Old save marker; honoured once after the next compaction, then removed. |
+| `sessions/<id>/format-3.10` | hooks | The session's files follow the 3.10 layout. |
+| `sessions/<id>/saved_call` | warn | Tool-call number at which the state was last written. |
 | `sessions/<id>/calls` | warn | One byte per main-thread tool call since the last compaction. |
 | `sessions/<id>/l4_call`, `l4_reminded` | warn | When L4 was announced, and that its one reminder was sent. |
-| `sessions/<id>/session-state.md` | assistant | The saved session state. The previous cycle's file is kept as `session-state.prev.md`. |
+| `sessions/<id>/session-state.md` | assistant | The state of the current compaction cycle. At compaction it becomes `session-state.resume.md`, which the resume message names; the one before is kept as `session-state.prev.md`. |
 | `compaction.log` | pre_compact | Auto-compaction samples feeding the dynamic threshold (never rotated). |
 | `compaction-skipped.log` | pre_compact | Manual/early `/compact` events (audit only, non-poisoning). |
 | `warnings.log` | all hooks | Every message: `[ts] [session] tier=N trigger=… chars=… call=… ctx=… model=…`, and each compaction with `saved=yes\|no`. The audit reads it for the guard's own cost. |
@@ -81,7 +82,9 @@ Before 3.8.0 this was `<plugin root>/state`; see
 | `telemetry/thresholds.json` | `thresholds.py` | Standalone adaptive-threshold output. |
 | `.migrated-from-plugin-root` | session_start / statusline | Records the one-time legacy-state copy: the directory copied (the most recently active candidate) and each older one skipped. |
 
-Session directories older than 24h are auto-pruned on `SessionStart`; `warnings.log`,
+Session directories without a file touched in the last 24h are pruned on `SessionStart`; one
+that holds a saved state is kept for 14 days. `compaction-before-3.10.log` holds the samples
+set aside by the update (they mixed in subagent compactions). `warnings.log`,
 `compaction-skipped.log` and telemetry are bounded by the `retention` settings. The whole
 tree is safe to delete; it is rebuilt on the next session.
 
@@ -134,7 +137,7 @@ bash tests/run_tests.sh
 ```
 
 Each suite runs in its own temporary state directory, so the tests never touch real
-state. Eleven suites run:
+state. Twelve suites run:
 
 - `test_pipeline.sh` — end-to-end lifecycle (all tiers, velocity, logging, compaction,
   recovery, token precision).
@@ -158,6 +161,8 @@ state. Eleven suites run:
   and the standalone helpers' exit-0 contract.
 - `test_usage_meter.sh` — the status line's subscription usage meter: bars, colour
   thresholds, reset labels, absent `rate_limits`, and both opt-outs.
+- `test_window.sh` — the window and compaction point: default, settings, `/autocompact`,
+  older Claude Code, samples per window size, and the samples set aside by the update.
 - `test_audit.sh` — the optional audit's defaults, config handling and opt-in probe.
 
 CI (`.github/workflows/ci.yml`) runs `bash tests/run_tests.sh` and, in warn-only mode,
