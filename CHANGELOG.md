@@ -4,7 +4,7 @@ Versions 3.2.0–3.7.0 were developed and run in the maintainer's environment an
 published here for the first time as part of 3.8.0. Every version listed below is
 included in 3.8.0.
 
-## 3.10.0 — unreleased
+## 3.10.0 — 2026-12-22
 
 The guard spends fewer tokens and measures against the point where the session really
 compacts. Every level still announces, and asks for the state until it is saved.
