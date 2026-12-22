@@ -67,7 +67,7 @@ fi
 MODEL_DISPLAY="unknown"
 WINDOW_LABEL="unknown"
 if [ -f "${SESSION_DIR}/raw" ]; then
-    MODEL_DISPLAY=$(jq -r '.model.display_name // "unknown"' < "${SESSION_DIR}/raw" 2>/dev/null)
+    MODEL_DISPLAY=$(jq -r '.model.display_name // "unknown" | gsub("[[:cntrl:]]"; " ")' < "${SESSION_DIR}/raw" 2>/dev/null)
     WINDOW_SIZE=$(jq -r '.context_window.context_window_size // -1' < "${SESSION_DIR}/raw" 2>/dev/null)
 
     RAW_TOKENS=$(jq -r '((.context_window.total_input_tokens // 0) + (.context_window.total_output_tokens // 0))' < "${SESSION_DIR}/raw" 2>/dev/null)
@@ -136,10 +136,10 @@ if mv "${SESSION_DIR}/level" "${SESSION_DIR}/level.claimed" 2>/dev/null; then
     load_distances
     DIST_VAR="L${LEVEL}_DIST"
     PREFIX="CONTEXT GUARD [≤${!DIST_VAR}% to compaction${WINDOW_NOTE}]:"
-    SINCE_SAVE=0
+    SINCE_SAVE=0; SAVED_AT=""
     if [ "$LEVEL" = 4 ]; then
         note_l4
-        SAVED_AT=$(cat "${SESSION_DIR}/saved_call" 2>/dev/null)
+        [ -s "$STATE_FILE" ] && SAVED_AT=$(cat "${SESSION_DIR}/saved_call" 2>/dev/null)
         case "$SAVED_AT" in ''|*[!0-9]*) ;; *) SINCE_SAVE=$(($(cg_calls "$SESSION_DIR") - SAVED_AT)) ;; esac
     fi
     if [ "$LEVEL" = 1 ]; then
@@ -160,7 +160,7 @@ if [ "$CURRENT_NOTIFIED" -ge 4 ] && [ ! -e "${SESSION_DIR}/l4_reminded" ] && ! c
     [ -e "${SESSION_DIR}/l4_call" ] || note_l4    # session updated while already at L4
     L4_AT=""; L4_TOKENS=""
     read -r L4_AT L4_TOKENS 2>/dev/null < "${SESSION_DIR}/l4_call"
-    case "$L4_AT" in ''|*[!0-9]*) echo '{}'; exit 0 ;; esac   # a parallel call took it
+    case "$L4_AT" in ''|*[!0-9]*|0?*) echo '{}'; exit 0 ;; esac   # a parallel call took it
     if [ $(($(cg_calls "$SESSION_DIR") - L4_AT)) -ge "$REMIND_AFTER" ] \
        && { [ "${RAW_TOKENS:-0}" = 0 ] || [ "${RAW_TOKENS:-0}" != "$L4_TOKENS" ]; } \
        && mv "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded" 2>/dev/null; then

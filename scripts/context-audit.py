@@ -260,7 +260,7 @@ def guard_cost(window_days):
     r = Counter()
     open_msgs = {}   # session -> [(chars, call)] since its last compaction
     ask_ctx = {}     # session -> context size when the guard last spoke
-    pat = re.compile(r"^\[([^\]]+)\] \[([^\]]*)\] tier=\d+ trigger=(\S+) chars=(\d+) call=(\d+)(.*)$")
+    pat = re.compile(r"^\[([^\]]+)\] \[([A-Za-z0-9_-]*)\] tier=\d+ trigger=(\S+) chars=(\d{1,12}) call=(\d{1,12})(.*)$")
     for name in ("warnings.log.1", "warnings.log"):
         try:
             with open(os.path.join(base, name), errors="replace") as f:
@@ -283,14 +283,14 @@ def guard_cost(window_days):
                 if "saved=yes" in rest:
                     r["saves"] += 1
                     r["save_ctx"] += ask_ctx.get(sid, 0)
-                    n = re.search(r"state_chars=(\d+)", rest)
+                    n = re.search(r"state_chars=(\d{1,12})", rest)
                     r["save_chars"] += int(n.group(1)) if n else 0
                 ask_ctx.pop(sid, None)
             else:
                 r["messages"] += 1
                 r["chars"] += chars
                 open_msgs.setdefault(sid, []).append((chars, call))
-                n = re.search(r"\bctx=(\d+)", rest)
+                n = re.search(r"\bctx=(\d{1,12})\b", rest)
                 if n:
                     ask_ctx[sid] = int(n.group(1))
     for sid, msgs in open_msgs.items():

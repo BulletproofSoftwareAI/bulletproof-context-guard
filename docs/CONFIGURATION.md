@@ -9,7 +9,7 @@ Everything has a working default. Nothing here is required except wiring the sta
 |----------|---------|---------|--------|
 | `CONTEXT_GUARD_STATE_DIR` | `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state` | all hooks, status line, MCP server, Python helpers | Where all runtime state lives. Set it in the environment Claude Code starts from so every component sees the same value. |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | as above, and the audit | Claude Code's own config-dir override; the default state and audit paths follow it, and the status line reads `autoCompactWindow` from `settings.local.json` then `settings.json` in this directory. |
-| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | unset | status line | Claude Code's auto-compact window override. When set it wins over `autoCompactWindow` in the settings files; when neither is set the payload's model window is used. The smaller of this and the model window is the effective window every tier is computed against. |
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | unset | status line | Claude Code's auto-compact window override. When set it wins over `autoCompactWindow` in the settings files. Which window the tiers use: see [below](#how-the-tiers-find-the-window). |
 | `CONTEXT_GUARD_USAGE_METER` | unset (meter on) | status line | `0`, `false`, `off` or `no` hides the subscription usage meter. Wins over `statusline.usage_meter` and, unlike `plugin.json`, survives plugin updates. |
 | `CONTEXT_GUARD_AUDIT_CONFIG` | `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/audit.json` | `scripts/context-audit.py` | Path of the optional audit config file. |
 | `CONTEXT_VELOCITY_*`, `CONTEXT_THRESHOLD_WINDOW`, `CONTEXT_HARD_FLOOR`, `CONTEXT_TIER_*` | see [ADMINISTRATOR](ADMINISTRATOR.md#standalone-python-helpers) | standalone `hooks/velocity.py` / `hooks/thresholds.py` | Unchanged from earlier releases. |
@@ -106,6 +106,9 @@ auto-compact window in force, and context-guard follows it: the default (400K on
 models), the settings files, `/autocompact` and `--autocompact`. Older versions report
 against the model window; there only the settings files and
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` are seen, not `/autocompact` or `--autocompact`.
+
+A window that is in neither place is worked out from the percentage and rounded to 10K, so
+the label can be off by one step (240K for 235000); the levels are not affected.
 
 The compaction point is 33k tokens below that window until real compactions were recorded
 for the same window size; then their average is used. Samples from another window size are

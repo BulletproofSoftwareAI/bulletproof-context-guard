@@ -164,7 +164,7 @@ Stored in `${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state`:
 * `sessions/<id>/raw`: Raw status line JSON payload.
 * `sessions/<id>/effective`: Rebased usage metrics against effective window.
 * `sessions/<id>/level` & `notified`: Escalation flags and current enforced tier.
-* `sessions/<id>/state_saved`: Set at compaction when the state was saved.
+* `sessions/<id>/state_saved`: Save marker of sessions up to 3.9, honoured once.
 * `sessions/<id>/session-state.md`: The saved state, one file per session.
 * `compaction.log`: Unrotated auto-compaction dataset feeding dynamic threshold.
 * `compaction-skipped.log`: Audit log for manual `/compact` events.

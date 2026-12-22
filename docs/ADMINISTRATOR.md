@@ -72,8 +72,8 @@ Before 3.8.0 this was `<plugin root>/state`; see
 | `sessions/<id>/saved_call` | warn | Tool-call number at which the state was last written. |
 | `sessions/<id>/calls` | warn | One byte per main-thread tool call since the last compaction. |
 | `sessions/<id>/l4_call`, `l4_reminded` | warn | When L4 was announced, and that its one reminder was sent. |
-| `sessions/<id>/session-state.md` | assistant | The state of the current compaction cycle. At compaction it becomes `session-state.resume.md`, which the resume message names; the one before is kept as `session-state.prev.md`. |
-| `compaction.log` | pre_compact | Auto-compaction samples feeding the dynamic threshold (never rotated). |
+| `sessions/<id>/session-state.md` | assistant | The state of the current compaction cycle. At compaction it becomes `session-state.resume.md`, which the resume message names; the one before that is kept as `session-state.prev.md`. |
+| `compaction.log` | pre_compact | Auto-compaction samples of the main thread (`thread=main`) feeding the dynamic threshold (never rotated). |
 | `compaction-skipped.log` | pre_compact | Manual/early `/compact` events (audit only, non-poisoning). |
 | `warnings.log` | all hooks | Every message: `[ts] [session] tier=N trigger=… chars=… call=… ctx=… model=…`, and each compaction with `saved=yes\|no`. The audit reads it for the guard's own cost. |
 | `telemetry/<id>.json` | MCP server | `context_budget` telemetry event. |
@@ -83,8 +83,8 @@ Before 3.8.0 this was `<plugin root>/state`; see
 | `.migrated-from-plugin-root` | session_start / statusline | Records the one-time legacy-state copy: the directory copied (the most recently active candidate) and each older one skipped. |
 
 Session directories without a file touched in the last 24h are pruned on `SessionStart`; one
-that holds a saved state is kept for 14 days. `compaction-before-3.10.log` holds the samples
-set aside by the update (they mixed in subagent compactions). `warnings.log`,
+that holds a saved state is kept for 14 days. Lines in `compaction.log` without `thread=main`
+(versions before 3.10, which mixed in subagent compactions) are ignored. `warnings.log`,
 `compaction-skipped.log` and telemetry are bounded by the `retention` settings. The whole
 tree is safe to delete; it is rebuilt on the next session.
 
@@ -162,7 +162,7 @@ state. Twelve suites run:
 - `test_usage_meter.sh` — the status line's subscription usage meter: bars, colour
   thresholds, reset labels, absent `rate_limits`, and both opt-outs.
 - `test_window.sh` — the window and compaction point: default, settings, `/autocompact`,
-  older Claude Code, samples per window size, and the samples set aside by the update.
+  older Claude Code, samples per window size, and untagged samples ignored.
 - `test_audit.sh` — the optional audit's defaults, config handling and opt-in probe.
 
 CI (`.github/workflows/ci.yml`) runs `bash tests/run_tests.sh` and, in warn-only mode,

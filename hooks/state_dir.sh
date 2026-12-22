@@ -117,13 +117,15 @@ cg_adopt_session() { # $1 = session dir
 }
 
 # End a cycle: this cycle's state becomes the one to resume from, and the path
-# is free for the next save. A state that was already resumed from, or belongs
-# to a compaction that never finished, is kept as the previous one.
+# is free for the next save. A state that was already resumed from is kept as
+# the previous one; one whose compaction never finished stays the one to resume.
 cg_close_cycle() { # $1 = session dir
     if [ -s "$1/session-state.md" ]; then
+        [ -s "$1/session-state.resume.md" ] && mv -f "$1/session-state.resume.md" "$1/session-state.prev.md"
         mv -f "$1/session-state.md" "$1/session-state.resume.md"
         rm -f "$1/state_saved"
-    elif [ -s "$1/session-state.resume.md" ]; then
+        rm -f "$1/resumed"
+    elif [ -s "$1/session-state.resume.md" ] && [ -e "$1/resumed" ]; then
         mv -f "$1/session-state.resume.md" "$1/session-state.prev.md"
     fi
 }
@@ -141,16 +143,4 @@ cg_log() { # $1 session id, $2 session dir, $3 tier, $4 trigger, $5 chars, $6 ex
     printf '[%s] [%s] tier=%s trigger=%s chars=%s call=%s %s\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$3" "$4" "$5" "$(cg_calls "$2")" "$6" \
         >> "${STATE_DIR}/warnings.log"
-}
-
-# Up to 3.9 a subagent's compaction was logged as a sample of the main thread's
-# window, which moved the learned compaction point up and made the last level
-# fire far too early. Those lines cannot be told apart, so the old log is set
-# aside once. noclobber makes the marker the claim when sessions start together.
-cg_retire_old_samples() {
-    local marker="${STATE_DIR}/.samples-main-thread-only"
-    [ -e "$marker" ] && return 0
-    (set -C; : > "$marker") 2>/dev/null || return 0
-    [ -s "${STATE_DIR}/compaction.log" ] && mv -n "${STATE_DIR}/compaction.log" "${STATE_DIR}/compaction-before-3.10.log"
-    return 0
 }

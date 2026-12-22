@@ -92,8 +92,7 @@ fi
 # Pin a deterministic dynamic threshold (~14) so the escalation tests below are
 # independent of ambient compaction.log contents. Tests 11/14/15 manage the log
 # themselves; cleanup restores the real one.
-printf '[t] [x] remaining=14\n[t] [x] remaining=14\n[t] [x] remaining=14\n' > "${STATE_DIR}/compaction.log"
-: > "${STATE_DIR}/.samples-main-thread-only"   # samples of this version: not set aside
+printf '[t] [x] remaining=14 thread=main\n[t] [x] remaining=14 thread=main\n[t] [x] remaining=14 thread=main\n' > "${STATE_DIR}/compaction.log"
 
 # ══════════════════════════════════════
 # Test 1: Fresh session startup
@@ -328,7 +327,7 @@ rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified" "${SESSION_DIR}/velocity"
 # Remove real compaction.log, write synthetic one with avg remaining=20 (<=max_sample)
 rm -f "${STATE_DIR}/compaction.log"
 for i in 18 19 20 21 22; do
-    echo "[2026-03-14 00:00:00] [synthetic] remaining=$i" >> "${STATE_DIR}/compaction.log"
+    echo "[2026-03-14 00:00:00] [synthetic] remaining=$i thread=main" >> "${STATE_DIR}/compaction.log"
 done
 # Verify the dynamic threshold is ACTIVE via behavior: threshold=20 makes
 # remaining=22 → distance=2 → L4. The fallback threshold (16) would give

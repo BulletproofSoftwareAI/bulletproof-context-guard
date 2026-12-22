@@ -7,14 +7,14 @@ included in 3.8.0.
 ## 3.10.0 — unreleased
 
 The guard spends fewer tokens and measures against the point where the session really
-compacts. Every level still announces, and the state is still asked for until it is saved.
+compacts. Every level still announces, and asks for the state until it is saved.
 
 ### Changed
 - Each level speaks once, then silence. The L4 reminder on every tool call and the
   per-dispatch warning are gone; at L4 one reminder follows after 5 more tool calls, only
   while the state is not saved.
-- The state save is asked for from L2 on until it is there, to be sent along with other
-  tool calls. No confirm command: a non-empty `session-state.md` is the proof. L4 asks once
+- The state save is asked for at L2, L3 and L4 while it is missing, to be sent along with
+  other tool calls. No confirm command: a non-empty `session-state.md` is the proof. L4 asks once
   for an update when the save is more than 40 tool calls old.
 - `dynamic_threshold.fallback` is `"auto"`: 33k tokens below the window instead of a fixed
   16%, which fits a 200K window only. A number still works.
@@ -25,12 +25,14 @@ compacts. Every level still announces, and the state is still asked for until it
 - The last level fired far too early. Every subagent compaction was logged as a sample of
   the main thread's window, which pushed the learned compaction point up; in one session
   "≤3%" appeared from about 350k tokens on, with compaction at 467k. Subagent compactions
-  are no longer sampled, samples count only for the same window size, and the old log is
-  set aside once as `compaction-before-3.10.log`.
+  are no longer sampled, samples count only for the same window size, and only lines tagged
+  `thread=main` are used, so old samples and sessions still running 3.9 do no harm.
 - Sessions without a configured window were measured against the 1M model window, although
   Claude Code compacts such models near 400K, so no level was ever announced. The window
   is now taken from what Claude Code reports (v2.1.336 or later), which also covers
   `/autocompact` and `--autocompact`.
+- A manual `/compact` near the limit no longer counts as a sample of where auto-compaction
+  fires. In small windows (100K) the compaction point is no longer capped at 30%.
 - Messages sometimes named the model window (1M) while the status line was writing.
 - The 24-hour cleanup removed the state of a session that was only idle; a saved state is
   now kept for 14 days.

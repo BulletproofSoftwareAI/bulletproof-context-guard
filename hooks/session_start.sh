@@ -17,7 +17,6 @@ INPUT=$(cat)
 # A subagent that was compacted resumes from its own summary; the saved state
 # belongs to the main thread and must stay in place for it.
 if cg_in_subagent "$INPUT"; then exit 0; fi
-cg_retire_old_samples
 
 # ── Extract session_id for per-session state isolation ──
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
@@ -36,7 +35,7 @@ SOURCE=${SOURCE:-startup}
 # ── Clean escalation state files ──
 # Also after a compaction: a status line render with the old figures may have
 # come between PreCompact and here. The next render derives the tier again.
-rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified" "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded"
+rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified" "${SESSION_DIR}/l4_call" "${SESSION_DIR}/l4_reminded" "${SESSION_DIR}/saved_call"
 # Always clean velocity on compact (velocity samples are invalid after compaction)
 rm -f "${SESSION_DIR}/velocity"
 # A pending de-escalation is measured against pre-compaction readings; those are
@@ -54,7 +53,7 @@ rm -f "${STATE_DIR}/raw"
 # alone does not show use), and a saved state for 14 days, for a session that is
 # left open over a weekend.
 if [ -d "${STATE_DIR}/sessions" ]; then
-    find "${STATE_DIR}/sessions" -maxdepth 1 -type d -mmin +1440 -not -path "${STATE_DIR}/sessions" \
+    find "${STATE_DIR}/sessions" -maxdepth 1 -type d -mmin +1440 -not -path "${STATE_DIR}/sessions" -not -path "$SESSION_DIR" \
         ! -exec sh -c '[ -n "$(find "$1" -type f \( -mmin -1440 -o -name "session-state*.md" -mtime -14 \) 2>/dev/null | head -1)" ]' sh {} \; \
         -exec rm -rf {} \; 2>/dev/null
 fi
@@ -121,6 +120,7 @@ if [ "$SOURCE" = "compact" ]; then
     WHERE=""
     if [ -s "${SESSION_DIR}/session-state.resume.md" ]; then
         WHERE="Read ${SESSION_DIR}/session-state.resume.md first"
+        : > "${SESSION_DIR}/resumed"
     elif [ -f "${SESSION_DIR}/state_saved" ]; then
         # Saved up to 3.9 under one memory_scratch key that all sessions shared.
         # Read once; the marker is gone afterwards.

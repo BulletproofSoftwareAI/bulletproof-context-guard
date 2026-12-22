@@ -77,14 +77,14 @@ session simply continues from the summary. To avoid the prompt, set
 Little, as far as it was measured. In 300 main-session compactions of one user, 209 had a
 save before them, and in 24 of those (11%) the saved state was read within the next 15 tool
 calls. Claude Code writes its own summary at every compaction and the work mostly continues
-from that. This is why the save is asked for once and never in a call of its own.
+from that. This is why a save is not asked for again once it is there, and never in a call of its own.
 
 ## Compaction recovery
 
 When Claude Code compacts (auto or `/compact`):
 
-1. `pre_compact.sh` records the event. If the remaining-% is a genuine auto-compaction
-   sample (≤ `max_sample_remaining`, default 30) it is appended to `compaction.log` and
+1. `pre_compact.sh` records the event. If it was automatic (Claude Code says so; without
+   that, remaining ≤ `max_sample_remaining`, default 30) it is appended to `compaction.log` and
    feeds the dynamic threshold; otherwise it is routed to `compaction-skipped.log` so
    manual `/compact` events do not poison the estimate.
    It then clears the session's escalation state (`level`, `notified`, `velocity`,

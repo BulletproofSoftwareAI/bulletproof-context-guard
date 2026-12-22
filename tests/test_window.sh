@@ -34,6 +34,14 @@ render 2.1.355 360000 400000; check "360k used: last level" "$(tier)" 4
 check "window recognized" "$(window)" 400000
 render 2.1.355 180000 400000; check "180k used: quiet" "$(tier)" 0
 
+raw_render() { N=$((N + 1)); SID="win-$N"; printf '{"session_id":"%s","version":"%s","context_window":{"used_percentage":%s,"remaining_percentage":%s,"total_input_tokens":366000,"total_output_tokens":%s,"context_window_size":1000000}}' "$SID" "$1" "$2" "$3" "$4" | bash "${PLUGIN_ROOT}/scripts/statusline.sh" 2>&1; }
+raw_render 2.1.355 91.5 8.5 0 > "${STATE_DIR}/err"; check "a fractional percentage still warns" "$(tier)" 4
+check "without shell errors" "$(grep -c 'error\|expected' "${STATE_DIR}/err")" 0
+raw_render 2.09.336 91 9 0 >/dev/null; check "a leading zero in the version is no error" "$(tier)" 4
+raw_render 2.2.08 91 9 0 >/dev/null; check "nor in the last part" "$(tier)" 4
+raw_render 2.1.355 91 "\"a[\$(touch ${STATE_DIR}/ran)]\"" "\"a[\$(touch ${STATE_DIR}/ran)]\"" >/dev/null
+check "text in a number field is never evaluated" "$([ -e "${STATE_DIR}/ran" ] && echo ran || echo no)" no
+
 echo "2. a window set per model or for one launch beats the settings file"
 echo '{"autoCompactWindow":500000}' > "${CLAUDE_CONFIG_DIR}/settings.json"
 render 2.1.355 194000 230000; check "/autocompact 230k, 194k used: last level" "$(tier)" 4
@@ -50,18 +58,19 @@ rm -f "${CLAUDE_CONFIG_DIR}/settings.json"
 render 2.1.300 455000 1000000; check "no setting, 455k of 1M: quiet" "$(tier)" 0
 
 echo "5. samples from another window do not move the point"
-for _ in 1 2 3; do echo '[t] [x] remaining=28 model=M window=100K'; done > "${STATE_DIR}/compaction.log"
+for _ in 1 2 3; do echo '[t] [x] remaining=28 model=M window=100K thread=main'; done > "${STATE_DIR}/compaction.log"
 render 2.1.355 290000 400000; check "samples of a 100K window ignored" "$([ "$(tier)" -lt 4 ] && echo ok)" ok
-for _ in 1 2 3; do echo '[t] [x] remaining=28 model=M window=400K'; done > "${STATE_DIR}/compaction.log"
+for _ in 1 2 3; do echo '[t] [x] remaining=28 model=M window=400K thread=main'; done > "${STATE_DIR}/compaction.log"
 render 2.1.355 290000 400000; check "samples of the same window used" "$(tier)" 4
 
-echo "6. samples logged before 3.10 (mixed with subagent compactions) are set aside once"
-printf '{"session_id":"up","hook_event_name":"SessionStart","source":"startup"}' | bash "${PLUGIN_ROOT}/hooks/session_start.sh"
-check "old samples no longer used" "$([ -s "${STATE_DIR}/compaction.log" ] && echo used || echo aside)" aside
-check "and kept" "$(grep -c remaining=28 "${STATE_DIR}/compaction-before-3.10.log" 2>/dev/null)" 3
-echo '[t] [x] remaining=8 model=M window=400K' > "${STATE_DIR}/compaction.log"
-printf '{"session_id":"up2","hook_event_name":"SessionStart","source":"startup"}' | bash "${PLUGIN_ROOT}/hooks/session_start.sh"
-check "new samples stay" "$(grep -c remaining=8 "${STATE_DIR}/compaction.log" 2>/dev/null)" 1
+echo "6. samples without the main-thread tag do not count (3.9 logged subagent compactions)"
+{ echo '[t] [x] remaining=7 model=M window=400K thread=main'
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do echo '[t] [x] remaining=28 model=M window=400K'; done; } > "${STATE_DIR}/compaction.log"
+render 2.1.355 290000 400000; check "12 untagged samples after a tagged one: ignored" "$([ "$(tier)" -lt 4 ] && echo ok)" ok
+R=$(cd "${PLUGIN_ROOT}/mcp" && python3 -c 'import server; print(server.determine_escalation_tier(30, server.load_config(), 400000)["distance_to_compaction"])')
+check "context_budget reads the log the same way" "$R" 23
+printf '{"session_id":"%s","trigger":"auto"}' "$SID" | bash "${PLUGIN_ROOT}/hooks/pre_compact.sh"
+check "a main-thread compaction is logged with the tag" "$(tail -1 "${STATE_DIR}/compaction.log" | grep -c 'window=400K thread=main$')" 1
 rm -f "${STATE_DIR}/compaction.log"
 
 echo "7. the text names the measured window, also while the status line is writing"
@@ -75,6 +84,27 @@ R=$(cd "${PLUGIN_ROOT}/mcp" && python3 -c 'import server
 c = server.load_config()
 print(server.determine_escalation_tier(10, c, 400000)["tier"], server.determine_escalation_tier(10, c, 200000)["distance_to_compaction"], server.determine_escalation_tier(30, c, 1000000)["distance_to_compaction"])')
 check "33k below 400K, 200K and 1M" "$R" "4 0 27"
+
+printf '[t] [x] remaining=28 model=M window=100K thread=main\n' > "${STATE_DIR}/compaction.log"
+R=$(cd "${PLUGIN_ROOT}/mcp" && python3 -c 'import server; c = server.load_config()
+print(server.determine_escalation_tier(30, c, 400000)["distance_to_compaction"], server.determine_escalation_tier(30, c, 100000)["distance_to_compaction"])')
+check "and skips samples of another window size" "$R" "22 2"
+rm -f "${STATE_DIR}/compaction.log"
+
+echo "9. which versions report against the window in force"
+render 2.1.336 360000 400000; check "2.1.336 does" "$(tier)" 4
+check "a window worked out from it keeps the reported percentage" "$(jq .remaining_percentage "${STATE_DIR}/sessions/${SID}/effective")" 10
+render 2.1.335 360000 400000; check "2.1.335 does not" "$(tier)" 0
+
+echo "10. only automatic compactions are samples"
+render 2.1.355 288000 400000
+for T in manual auto; do printf '{"session_id":"%s","trigger":"%s"}' "$SID" "$T" | bash "${PLUGIN_ROOT}/hooks/pre_compact.sh"; echo "$T $(grep -c . "${STATE_DIR}/compaction.log" 2>/dev/null)"; done > "${STATE_DIR}/n"
+check "manual /compact at 28% is not, an automatic one is" "$(tr '\n' ' ' < "${STATE_DIR}/n" | sed 's/manual $/manual 0/;s/manual  *auto/manual 0 auto/')" "manual 0 auto 1 "
+rm -f "${STATE_DIR}/compaction.log"
+
+echo "11. a 100K window warns before its compaction point (67k)"
+render 2.1.355 65000 100000; check "65k used: last level" "$(tier)" 4
+render 2.1.355 50000 100000; check "50k used: not yet the last level" "$([ "$(tier)" -lt 4 ] && echo ok)" ok
 
 echo ""
 echo "Results: ${PASS}/$((PASS + FAIL)) passed, ${FAIL} failed"

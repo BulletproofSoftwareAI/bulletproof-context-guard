@@ -30,7 +30,7 @@ compact() { printf '{"session_id":"%s","hook_event_name":"PreCompact","trigger":
 start()   { printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"%s"%s}' "$SID" "$1" "$(agent_part)" | bash "${PLUGIN_ROOT}/hooks/session_start.sh"; }
 resume()  { start compact | jq -r '.hookSpecificOutput.additionalContext // ""'; }
 # The learned point is pinned at 16% remaining so the levels fall at fixed figures.
-pin()     { printf '[t] [pin] remaining=16\n[t] [pin] remaining=16\n' > "${STATE_DIR}/compaction.log"; }
+pin()     { printf '[t] [pin] remaining=16 thread=main\n[t] [pin] remaining=16 thread=main\n' > "${STATE_DIR}/compaction.log"; }
 fresh()   { SID="$1"; AGENT=""; start startup >/dev/null; pin; }
 save()    { printf 'state of %s\n' "$SID" > "$(dir)/session-state.md"; }
 step()    { sl "$1"; }   # a later model step at the same level
@@ -109,7 +109,8 @@ check "a late render before the resume leaves no warning behind" "$(resume >/dev
 fresh cost-aborted
 sl 28; text >/dev/null; save; compact            # PreCompact ran, no compaction followed
 sl 28; check "after an aborted compaction the state is asked for again" "$(asks "$(text)")" asks
-compact; grep -qi 'no state was saved' <<< "$(resume)" && pass "and an old state is not sold as this cycle's" || fail "aborted" "claimed as saved"
+R=$(compact; resume); check "without a new one, that save is still what the resume names" "$(cat "$(grep -oE '/[^ ]*/session-state[a-z.]*\.md' <<< "$R" | head -1)" 2>/dev/null)" "state of cost-aborted"
+sl 28; text >/dev/null; compact; grep -qi 'no state was saved' <<< "$(resume)" && pass "but only once" || fail "aborted" "offered twice"
 fresh cost-idle; sl 28; save; touch -t "$(date -v-2d +%Y%m%d%H%M 2>/dev/null || date -d '2 days ago' +%Y%m%d%H%M)" "$(dir)"/* "$(dir)"
 IDLE=$(dir); fresh cost-other
 check "a session idle for two days keeps its saved state" "$(cat "$IDLE/session-state.md" 2>/dev/null)" "state of cost-idle"
@@ -121,6 +122,20 @@ sl 18; check "a state file from before the update does not count as saved" "$(as
 check "and is kept" "$(cat "$(dir)/session-state.prev.md" 2>/dev/null)" "state of cost-39"
 fresh cost-clear; save; start clear >/dev/null
 sl 28; check "after /clear the old state does not count" "$(asks "$(text)")" asks
+
+fresh cost-self; save; touch -t 202001010000 "$(dir)"/* "$(dir)"; start resume >/dev/null
+check "a session resumed after weeks does not prune itself" "$(cat "$(dir)/session-state.md" 2>/dev/null)" "state of cost-self"
+
+fresh cost-noprecompact; save; R=$(resume)     # PreCompact did not run
+check "resume closes the cycle itself" "$(cat "$(dir)/session-state.resume.md" 2>/dev/null)" "state of cost-noprecompact"
+fresh cost-gone; sl 28; text >/dev/null; save; count 45 >/dev/null; start clear >/dev/null
+sl 18; T=$(text); grep -q 'calls ago' <<< "$T" && fail "age of a save that is gone" "$T" || check "no age of a save that is gone, a plain request" "$(asks "$T")" asks
+back() { date -v-"$1"d +%Y%m%d%H%M 2>/dev/null || date -d "$1 days ago" +%Y%m%d%H%M; }
+for DAYS in 10 20; do SID="cost-age$DAYS"; mkdir -p "$(dir)"; save; touch -t "$(back "$DAYS")" "$(dir)"/* "$(dir)"; done
+fresh cost-other3; check "saved state: kept at 10 days, pruned at 20" "$(cd "${STATE_DIR}/sessions" && echo cost-age*)" "cost-age10"
+fresh cost-drop; sl 18; sl 80; sl 80; check "an undelivered warning is dropped when usage has fallen" "$(text)" ""
+fresh cost-count; sl 28; text >/dev/null; count 9 >/dev/null; compact; resume >/dev/null; sl 28; text >/dev/null
+check "the call count starts again after a compaction" "$(grep '\[cost-count\]' "${STATE_DIR}/warnings.log" | tail -1 | grep -o 'call=[0-9]*')" "call=1"
 
 echo "6. two sessions save, each reads its own"
 fresh cost-one; sl 28; T1=$(text); save; fresh cost-two; sl 28; T2=$(text); save
@@ -155,6 +170,8 @@ grep -q '^- Messages: 2 ' <<< "$A" && pass "audit counts both messages" || fail 
 grep -qE '^- State saves: 1 in 1 compactions?' <<< "$A" && pass "audit counts the save" || fail "audit saves" "$(grep -i 'save' <<< "$A")"
 C=$(sed -n 's/.* chars=\([0-9]*\) .*/\1/p' <<< "$LINE")
 grep -q "re-read about ~$(python3 -c "print(f'{int((${C:-0}*9)/3.5):,}')") tokens" <<< "$A" && pass "re-read cost = size x later calls" || fail "re-read" "$(grep -i 're-read' <<< "$A")"
+printf '[2099-01-01 00:00:00] [x\0y] tier=1 trigger=t chars=1 call=1 \n[2099-01-01 00:00:00] [x] tier=1 trigger=t chars=%s call=1 \n' "$(printf '9%.0s' $(seq 5000))" >> "${STATE_DIR}/warnings.log"
+CLAUDE_CONFIG_DIR="${STATE_DIR}/cfg" python3 "${PLUGIN_ROOT}/scripts/context-audit.py" --stdout 2>/dev/null | grep -q '^- Messages: 2 ' && pass "damaged log lines are skipped" || fail "damaged log" "audit failed or counted them"
 [ -e "${STATE_DIR}/called" ] && fail "model call" "audit started claude" || pass "no model call"
 
 echo ""

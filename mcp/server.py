@@ -571,11 +571,17 @@ def window_label(size):
     return f"{size // 1000}K" if size >= 1000 else str(size)
 
 
+def sample_window(line):
+    found = re.search(r" window=(\d+[KM]?)", line)
+    return found.group(1) if found else None
+
+
 def determine_escalation_tier(remaining_pct, config, window_size=None):
     """Map remaining percentage to escalation tier.
 
     The compaction threshold follows the same rules as statusline.sh §2a:
-    average the last `log_entries` samples from compaction.log, keep only
+    average the last `log_entries` samples of the main thread and this window
+    size from compaction.log, keep only
     0 < remaining <= `max_sample_remaining` (manual /compact samples would
     otherwise inflate it), fall back to `fallback`, and clamp the result to
     `max_sample_remaining`. This used to hard-code fallback=16 and a last-10
@@ -591,20 +597,22 @@ def determine_escalation_tier(remaining_pct, config, window_size=None):
     label = window_label(window_size) if window_size else None
     compact_threshold = dt["fallback"]
     if compact_threshold == "auto":  # about 33k tokens below the window, as statusline.sh
-        compact_threshold = (3300000 + window_size // 2) // window_size if window_size else 16
+        compact_threshold = 16
+        if window_size:
+            compact_threshold = min(50, (3300000 + window_size // 2) // window_size)
+            max_sample = max(max_sample, compact_threshold + 2)
     compaction_log = STATE_DIR / "compaction.log"
     if compaction_log.exists():
         try:
-            lines = compaction_log.read_text(errors="replace").strip().split("\n")[-dt["log_entries"]:]
+            lines = [ln for ln in compaction_log.read_text(errors="replace").split("\n")
+                     if " thread=main" in ln and sample_window(ln) in (None, label or sample_window(ln))]
+            lines = lines[-dt["log_entries"]:]
         except OSError:
             lines = []
         values = []
         for line in lines:
             if "remaining=" not in line:
                 continue
-            taken = re.search(r" window=(\d+[KM]?)", line)
-            if label and taken and taken.group(1) != label:
-                continue  # another window size: the same point is another percentage
             try:
                 val = int(line.split("remaining=")[1].split()[0])
             except (ValueError, IndexError):

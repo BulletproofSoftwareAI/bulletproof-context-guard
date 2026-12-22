@@ -25,7 +25,6 @@ INPUT=$(cat)
 # A subagent's compaction says nothing about the main thread: it must not clear
 # the main thread's levels or feed the threshold with the main thread's figures.
 if cg_in_subagent "$INPUT"; then exit 0; fi
-cg_retire_old_samples
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
 SESSION_ID=${SESSION_ID:-unknown}
 SESSION_ID=$(echo "$SESSION_ID" | tr -cd 'a-zA-Z0-9_-')
@@ -87,11 +86,22 @@ rm -f "${SESSION_DIR}/velocity"
 rm -f "${SESSION_DIR}/deesc"
 
 # ── Log compaction event ──
+# thread=main: up to 3.9 a subagent's compaction was logged with the main
+# thread's figures, and sessions still running 3.9 go on doing so. Only tagged
+# samples count.
 # Only real auto-compaction samples (remaining<=MAX_SAMPLE) feed the dynamic
 # threshold. Manual/early /compact events (high or unknown remaining) are routed
 # to an audit log so they stay visible without poisoning the estimate.
-LINE="[$(date '+%Y-%m-%d %H:%M:%S')] [${SESSION_ID}] remaining=${REMAINING} model=${MODEL_DISPLAY} window=${WINDOW_SIZE}"
-if [ "$REMAINING" != "unknown" ] && [ "$REMAINING" -ge 0 ] 2>/dev/null && [ "$REMAINING" -le "$MAX_SAMPLE" ] 2>/dev/null; then
+LINE="[$(date '+%Y-%m-%d %H:%M:%S')] [${SESSION_ID}] remaining=${REMAINING} model=${MODEL_DISPLAY} window=${WINDOW_SIZE} thread=main"
+TRIGGER=$(echo "$INPUT" | jq -r '.trigger // ""' 2>/dev/null)
+IS_SAMPLE=0
+case "$REMAINING" in
+    ''|*[!0-9]*) ;;
+    *) # Claude Code says whether it was automatic; without that, a low figure has to do.
+       if [ "$TRIGGER" = "auto" ]; then IS_SAMPLE=1
+       elif [ -z "$TRIGGER" ] && [ "$REMAINING" -le "$MAX_SAMPLE" ]; then IS_SAMPLE=1; fi ;;
+esac
+if [ "$IS_SAMPLE" -eq 1 ]; then
     echo "$LINE" >> "${STATE_DIR}/compaction.log"
 else
     echo "$LINE reason=non-auto-compaction" >> "${STATE_DIR}/compaction-skipped.log"

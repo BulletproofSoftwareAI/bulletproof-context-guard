@@ -58,7 +58,7 @@ make_input() {
 }
 
 # Clean threshold fixture: samples 14 and 10 (0 is filtered out) → threshold 12.
-printf '[t] [x] remaining=0\n[t] [x] remaining=14\n[t] [x] remaining=10\n' > "$COMPACTION_LOG"
+printf '[t] [x] remaining=0 thread=main\n[t] [x] remaining=14 thread=main\n[t] [x] remaining=10 thread=main\n' > "$COMPACTION_LOG"
 
 echo "Context Guard v3.3 — tier de-escalation"
 echo "Session: ${TEST_SESSION}"

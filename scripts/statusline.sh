@@ -106,11 +106,18 @@ MODEL_ID=$(echo "$INPUT" | jq -r '.model.id // "unknown"' 2>/dev/null)
 MODEL_DISPLAY=$(echo "$INPUT" | jq -r '.model.display_name // "unknown"' 2>/dev/null)
 
 # ── Extract percentages and token counts via jq ──
-REMAINING=$(echo "$INPUT" | jq -r '.context_window.remaining_percentage // -1' 2>/dev/null)
-USED=$(echo "$INPUT" | jq -r '.context_window.used_percentage // -1' 2>/dev/null)
-TOTAL_INPUT=$(echo "$INPUT" | jq -r '.context_window.total_input_tokens // -1' 2>/dev/null)
-TOTAL_OUTPUT=$(echo "$INPUT" | jq -r '.context_window.total_output_tokens // -1' 2>/dev/null)
-WINDOW_SIZE=$(echo "$INPUT" | jq -r '.context_window.context_window_size // -1' 2>/dev/null)
+# Whole numbers only: a fraction is cut, anything else counts as missing (-1),
+# so nothing but digits reaches the shell arithmetic below.
+number() { # $1 = field of context_window
+    local v
+    v=$(echo "$INPUT" | jq -r --arg k "$1" '.context_window[$k] | if type == "number" and . >= 0 and . < 1e12 then floor else -1 end' 2>/dev/null)
+    case "$v" in ''|*[!0-9]*) echo -1 ;; *) echo "$v" ;; esac
+}
+REMAINING=$(number remaining_percentage)
+USED=$(number used_percentage)
+TOTAL_INPUT=$(number total_input_tokens)
+TOTAL_OUTPUT=$(number total_output_tokens)
+WINDOW_SIZE=$(number context_window_size)
 
 # ── Effective window resolution (autoCompactWindow) ──
 # Claude Code reports the MODEL window here, not the auto-compact window
@@ -136,22 +143,22 @@ if [ -z "$ACW" ] && command -v jq >/dev/null 2>&1; then
         [ -n "$ACW" ] && break
     done
 fi
+case "$ACW" in *[!0-9]*) ACW="" ;; esac
 near() { local d=$(($1 - $2)); [ "$d" -ge -1 ] && [ "$d" -le 1 ]; }
 WINDOW_DERIVED=0
 REPORTS_EFFECTIVE=0
 CC_VERSION=$(echo "$INPUT" | jq -r '.version // ""' 2>/dev/null)
 if [[ "$CC_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-    [ $((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 10000 + BASH_REMATCH[3])) -ge 2010336 ] && REPORTS_EFFECTIVE=1
+    [ $((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 10000 + 10#${BASH_REMATCH[3]})) -ge 2010336 ] && REPORTS_EFFECTIVE=1
 fi
-USED_INT=${USED%%.*}
-if [ "$REPORTS_EFFECTIVE" -eq 1 ] && [ "$USED_INT" -ge 1 ] 2>/dev/null \
+if [ "$REPORTS_EFFECTIVE" -eq 1 ] && [ "$USED" -ge 1 ] 2>/dev/null \
    && [ "$TOTAL_INPUT" -gt 0 ] 2>/dev/null && [ "$WINDOW_SIZE" -gt 0 ] 2>/dev/null; then
     if [ -n "$ACW" ] && [ "$ACW" -gt 0 ] 2>/dev/null && [ "$ACW" -le "$WINDOW_SIZE" ] \
-       && near $((TOTAL_INPUT * 100 / ACW)) "$USED_INT"; then
+       && near $((TOTAL_INPUT * 100 / ACW)) "$USED"; then
         EFFECTIVE_WINDOW="$ACW"
-    elif ! near $((TOTAL_INPUT * 100 / WINDOW_SIZE)) "$USED_INT"; then
+    elif ! near $((TOTAL_INPUT * 100 / WINDOW_SIZE)) "$USED"; then
         # Whole percent only: the size is good to about 1%, the percentage exact.
-        DERIVED=$(((TOTAL_INPUT * 100 / USED_INT + 5000) / 10000 * 10000))
+        DERIVED=$(((TOTAL_INPUT * 100 / USED + 5000) / 10000 * 10000))
         if [ "$DERIVED" -gt 0 ] && [ "$DERIVED" -lt "$WINDOW_SIZE" ]; then
             EFFECTIVE_WINDOW="$DERIVED"
             WINDOW_DERIVED=1
@@ -223,19 +230,24 @@ fi
 # be LOW. Samples are filtered to remaining<=MAX_SAMPLE and the result is clamped
 # to MAX_SAMPLE — this rejects manual/early /compact events (e.g. remaining=94)
 # that would otherwise inflate the threshold and cause false L3/L4 escalations at
-# high headroom. Samples taken with another window size are skipped: the same
-# point is a different percentage there.
+# high headroom. Only samples of the main thread and of this window size count:
+# the same point is a different percentage in another window.
 # Without samples: "auto" is the documented point, about 33k tokens below the
 # window (367K at 400K, 967K at 1M); 16 when the window is unknown.
 case "$FALLBACK_THRESH" in
     ''|*[!0-9]*)
         FALLBACK_THRESH=16
-        [ "$WINDOW_SIZE" -gt 0 ] 2>/dev/null && FALLBACK_THRESH=$(((3300000 + WINDOW_SIZE / 2) / WINDOW_SIZE)) ;;
+        if [ "$WINDOW_SIZE" -gt 0 ] 2>/dev/null; then
+            FALLBACK_THRESH=$(((3300000 + WINDOW_SIZE / 2) / WINDOW_SIZE))
+            [ "$FALLBACK_THRESH" -gt 50 ] && FALLBACK_THRESH=50
+            # In a small window the real point lies above the sample limit.
+            [ "$MAX_SAMPLE" -lt $((FALLBACK_THRESH + 2)) ] && MAX_SAMPLE=$((FALLBACK_THRESH + 2))
+        fi ;;
 esac
 COMPACT_THRESHOLD=$FALLBACK_THRESH
 COMPACTION_LOG="${STATE_DIR}/compaction.log"
 if [ -f "$COMPACTION_LOG" ]; then
-    DYNAMIC_THRESH=$(tail -${LOG_ENTRIES} "$COMPACTION_LOG" | awk -F'remaining=' -v max="$MAX_SAMPLE" -v win="$WINDOW_LABEL" '{if(NF>1 && !(win!="" && match($0,/ window=[0-9]+[KM]?/) && substr($0,RSTART+8,RLENGTH-8)!=win)){v=int($2); if(v>0 && v<=max){sum+=v; n++}}} END{if(n>0) print int(sum/n); else print 0}' | tail -1)
+    DYNAMIC_THRESH=$(grep ' thread=main' "$COMPACTION_LOG" | awk -F'remaining=' -v win="$WINDOW_LABEL" '!(win!="" && match($0,/ window=[0-9]+[KM]?/) && substr($0,RSTART+8,RLENGTH-8)!=win)' | tail -n "$LOG_ENTRIES" | awk -F'remaining=' -v max="$MAX_SAMPLE" '{if(NF>1){v=int($2); if(v>0 && v<=max){sum+=v; n++}}} END{if(n>0) print int(sum/n); else print 0}')
     if [ -n "$DYNAMIC_THRESH" ] && [ "$DYNAMIC_THRESH" -gt 0 ] 2>/dev/null; then
         COMPACT_THRESHOLD=$DYNAMIC_THRESH
     fi
@@ -362,6 +374,7 @@ elif [ "$LEVEL" -lt "$CURRENT_NOTIFIED" ]; then
     [ -f "$DEESC_FILE" ] && DEESC=$(cat "$DEESC_FILE" 2>/dev/null)
     DEESC=$((${DEESC:-0} + 1))
     if [ "$DEESC" -ge "$DEESC_CONFIRM" ]; then
+        rm -f "${SESSION_DIR}/level"   # an announcement not delivered yet is out of date
         if [ "$LEVEL" -gt 0 ]; then
             echo "$LEVEL" > "${SESSION_DIR}/notified"
         else
