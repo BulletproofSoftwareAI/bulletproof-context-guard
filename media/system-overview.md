@@ -52,7 +52,7 @@ All escalation guidance is non-blocking and instructs the model to carry on work
 | **L4** | CRITICAL | $\le 3\%$ | Auto-compaction imminent. If the state is still not saved after 5 more tool calls, one reminder. No tool is refused. |
 
 #### Compaction Recovery Lifecycle
-1. **Pre-Compaction Event:** When auto-compaction triggers, `hooks/pre_compact.sh` captures the event. If the remaining percentage is $\le 30\%$ (`max_sample_remaining`), it appends the sample to `compaction.log` to calibrate the dynamic threshold. Higher remaining values (manual `/compact`) are diverted to `compaction-skipped.log`. Session escalation flags (`level`, `notified`, `velocity`, `deesc`) are cleared.
+1. **Pre-Compaction Event:** When auto-compaction triggers, `hooks/pre_compact.sh` captures the event. If it was automatic, it appends the sample to `compaction.log` to calibrate the dynamic threshold. A manual `/compact` is diverted to `compaction-skipped.log`. Session escalation flags (`level`, `notified`, `velocity`, `deesc`) are cleared.
 2. **Post-Compaction Bootstrap:** On the subsequent `SessionStart` event (with `source=compact`), the hook checks whether `session-state.md` was written in this compaction cycle.
    * **Good Recovery:** If so, the plugin points the model at the saved file.
    * **Degraded Recovery:** If not, it says that nothing was saved and to continue from the summary.

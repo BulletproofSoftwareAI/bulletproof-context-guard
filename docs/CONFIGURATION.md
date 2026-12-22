@@ -59,7 +59,7 @@ editing. `context_budget` reads `thresholds.level_N_distance` and the three
 | `velocity.escalation_rate` | 5 | Burn rate (remaining-% per turn, averaged over the last 3 readings; the window is fixed) that bumps the tier by one. |
 | `dynamic_threshold.log_entries` | 10 | Recent auto-compaction samples averaged into the threshold. |
 | `dynamic_threshold.fallback` | `"auto"` | Compaction point (remaining-%) used before a sample for this window size exists. `"auto"`: 33k tokens below the window. A number fixes it. |
-| `dynamic_threshold.max_sample_remaining` | 30 | Samples above this remaining-% (manual `/compact`) are rejected. |
+| `dynamic_threshold.max_sample_remaining` | 30 | Highest remaining-% that counts when samples are averaged. With `fallback: "auto"` the limit is raised to 2 points above the computed point where that is higher (windows under about 120K). |
 | `retention.warnings_log_max_bytes` | 1048576 | `warnings.log` and `compaction-skipped.log` rotate at this size (one `.1` generation kept). |
 | `retention.telemetry_max_age_days` | 7 | Telemetry JSON older than this is pruned on `SessionStart`. |
 | `statusline.usage_meter` | `true` | Show the subscription usage meter (`rate_limits` 5-hour and weekly windows) after the context figures. `false` hides it. |
@@ -108,7 +108,8 @@ against the model window; there only the settings files and
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` are seen, not `/autocompact` or `--autocompact`.
 
 A window that is in neither place is worked out from the percentage and rounded to 10K, so
-the label can be off by one step (240K for 235000); the levels are not affected.
+the label can be off by one step (240K for 235000). Usage is still the reported percentage,
+but the compaction point can shift by about a percentage point while the label changes.
 
 The compaction point is 33k tokens below that window until real compactions were recorded
 for the same window size; then their average is used. Samples from another window size are

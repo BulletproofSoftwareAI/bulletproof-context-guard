@@ -31,7 +31,7 @@ All tunables are under the `configuration` key and are read live via `jq` by
 | `velocity.escalation_rate` | 5 | Burn rate (remaining-% drop/turn, over a fixed window of the last 3 readings) that bumps the tier up by one. |
 | `dynamic_threshold.log_entries` | 10 | How many recent `compaction.log` samples are averaged into the threshold. |
 | `dynamic_threshold.fallback` | `"auto"` | Threshold used when `compaction.log` has no sample for this window size: 33k tokens below the window, or a fixed percentage. |
-| `dynamic_threshold.max_sample_remaining` | 30 | Samples with remaining-% above this are rejected (and the computed threshold is clamped to it). Rejects manual/early `/compact` events. |
+| `dynamic_threshold.max_sample_remaining` | 30 | Highest remaining-% that counts when samples are averaged. With `fallback: "auto"` the limit is raised to 2 points above the computed point where that is higher (windows under about 120K). It also decides whether a compaction is logged when Claude Code does not say if it was automatic. |
 | `thresholds.deescalate_confirm` | 2 | Consecutive lower readings before the enforced tier falls. |
 | `retention.warnings_log_max_bytes` | 1048576 | Rotation size for `warnings.log` and `compaction-skipped.log`. |
 | `retention.telemetry_max_age_days` | 7 | Telemetry JSON older than this is pruned on `SessionStart`. |
@@ -42,9 +42,11 @@ Environment variables (state location, audit config) are in
 ## The dynamic compaction threshold
 
 The compaction point is not assumed; it is learned. `pre_compact.sh` appends
-`remaining=<pct>` to `compaction.log` **only** when the sample is a plausible
-auto-compaction (`remaining <= max_sample_remaining`). `statusline.sh` averages the last
-`log_entries` of those samples and clamps the result to `max_sample_remaining`. This is
+`remaining=<pct> … thread=main` to `compaction.log` for every compaction of the main thread
+that Claude Code reports as automatic (`trigger`), and never for a manual one. Without that
+field it logs only `remaining <= max_sample_remaining`. `statusline.sh` takes the last
+`log_entries` tagged samples of the current window size, averages those within the limit
+and clamps the result to the limit. This is
 the fix for the "poisoning" failure mode: a manual `/compact` at, say, 94% remaining would
 otherwise drag the threshold up and cause spurious L3/L4 escalations at high headroom.
 Those events are instead routed to `compaction-skipped.log` for visibility.
@@ -174,7 +176,7 @@ CI (`.github/workflows/ci.yml`) runs `bash tests/run_tests.sh` and, in warn-only
 |---------|--------------|-----|
 | Status line shows `⟳ --` and stays there | No context telemetry yet, or `jq` missing. | Confirm `jq` is installed; telemetry appears after the first API call. |
 | No tier warnings ever fire | Status-line sensor not wired. | Register `scripts/statusline.sh` as the Claude Code status line (see INSTALL). |
-| Spurious L3/L4 at high headroom | `compaction.log` poisoned by manual `/compact` samples. | Confirm `max_sample_remaining` is set; inspect `compaction-skipped.log`; delete `<state dir>/compaction.log` to reset. |
+| Spurious L3/L4 at high headroom | `compaction.log` poisoned by manual `/compact` samples. | Check that recent lines carry `thread=main`; inspect `compaction-skipped.log`; delete `<state dir>/compaction.log` to reset. |
 | `context_budget` returns `No active session found` | No `<state dir>/sessions/*/raw` exists yet, or the status line and MCP server see different state dirs. | Start a session with the status line wired; if you set `CONTEXT_GUARD_STATE_DIR`, export it where Claude Code starts so every component sees it. |
 | Post-compaction message says no state was saved | `session-state.md` was not written after the previous compaction. | Nothing to repair; the session continues from the summary. Check that the assistant may write to the state directory. |
 | Learned threshold reset after an update (pre-3.8) | State lived inside the versioned plugin directory. | Update to 3.8.0+; the first session copies the old state across. |
