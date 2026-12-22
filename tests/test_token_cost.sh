@@ -109,7 +109,8 @@ check "a late render before the resume leaves no warning behind" "$(resume >/dev
 fresh cost-aborted
 sl 28; text >/dev/null; save; compact            # PreCompact ran, no compaction followed
 sl 28; check "after an aborted compaction the state is asked for again" "$(asks "$(text)")" asks
-R=$(compact; resume); check "without a new one, that save is still what the resume names" "$(cat "$(grep -oE '/[^ ]*/session-state[a-z.]*\.md' <<< "$R" | head -1)" 2>/dev/null)" "state of cost-aborted"
+R=$(compact; resume); check "without a new one, that save is still what the resume names" "$(cat "$(grep -oE '/[^ ]*/session-state\.resume\.md' <<< "$R" | head -1)" 2>/dev/null)" "state of cost-aborted"
+grep -qi 'no state was saved' <<< "$R" && fail "aborted compaction" "the resume denies the save" || pass "and the resume does not deny it"
 sl 28; text >/dev/null; compact; grep -qi 'no state was saved' <<< "$(resume)" && pass "but only once" || fail "aborted" "offered twice"
 fresh cost-idle; sl 28; save; touch -t "$(date -v-2d +%Y%m%d%H%M 2>/dev/null || date -d '2 days ago' +%Y%m%d%H%M)" "$(dir)"/* "$(dir)"
 IDLE=$(dir); fresh cost-other
@@ -130,6 +131,8 @@ fresh cost-noprecompact; save; R=$(resume)     # PreCompact did not run
 check "resume closes the cycle itself" "$(cat "$(dir)/session-state.resume.md" 2>/dev/null)" "state of cost-noprecompact"
 fresh cost-gone; sl 28; text >/dev/null; save; count 45 >/dev/null; start clear >/dev/null
 sl 18; T=$(text); grep -q 'calls ago' <<< "$T" && fail "age of a save that is gone" "$T" || check "no age of a save that is gone, a plain request" "$(asks "$T")" asks
+fresh cost-lost; sl 28; text >/dev/null; save; count 45 >/dev/null; rm -f "$(dir)/session-state.md"
+sl 18; T=$(text); grep -q 'calls ago' <<< "$T" && fail "file removed by hand" "$T" || check "a save whose file is gone is asked for as missing" "$(asks "$T")" asks
 back() { date -v-"$1"d +%Y%m%d%H%M 2>/dev/null || date -d "$1 days ago" +%Y%m%d%H%M; }
 for DAYS in 10 20; do SID="cost-age$DAYS"; mkdir -p "$(dir)"; save; touch -t "$(back "$DAYS")" "$(dir)"/* "$(dir)"; done
 fresh cost-other3; check "saved state: kept at 10 days, pruned at 20" "$(cd "${STATE_DIR}/sessions" && echo cost-age*)" "cost-age10"
