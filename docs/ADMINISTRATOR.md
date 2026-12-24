@@ -6,7 +6,7 @@ environment overrides, testing, and troubleshooting.
 ## Configuration surface (`plugin.json`)
 
 All tunables are under the `configuration` key and are read live via `jq` by
-`scripts/statusline.sh` (thresholds, velocity, dynamic threshold), `hooks/pre_compact.sh`
+`scripts/statusline.sh` (thresholds, velocity, dynamic threshold, usage meter), `hooks/pre_compact.sh`
 (`max_sample_remaining`), `hooks/warn.sh` (`level_N_distance`, quoted in the messages) and
 `hooks/session_start.sh` (retention). The MCP server reads `level_N_distance` and the
 `dynamic_threshold` keys.
@@ -17,7 +17,8 @@ All tunables are under the `configuration` key and are read live via `jq` by
     "dynamic_threshold": { "log_entries": 10, "fallback": "auto", "max_sample_remaining": 30 },
     "thresholds":        { "level_1_distance": 30, "level_2_distance": 15, "level_3_distance": 7, "level_4_distance": 3, "deescalate_confirm": 2 },
     "velocity":          { "escalation_rate": 5 },
-    "retention":         { "warnings_log_max_bytes": 1048576, "telemetry_max_age_days": 7 }
+    "retention":         { "warnings_log_max_bytes": 1048576, "telemetry_max_age_days": 7 },
+    "statusline":        { "usage_meter": true }
   }
 }
 ```
@@ -35,6 +36,7 @@ All tunables are under the `configuration` key and are read live via `jq` by
 | `thresholds.deescalate_confirm` | 2 | Consecutive lower readings before the enforced tier falls. |
 | `retention.warnings_log_max_bytes` | 1048576 | Rotation size for `warnings.log` and `compaction-skipped.log`. |
 | `retention.telemetry_max_age_days` | 7 | Telemetry JSON older than this is pruned on `SessionStart`. |
+| `statusline.usage_meter` | `true` | Show the subscription usage meter in the status line. `false` hides it. |
 
 Environment variables (state location, audit config) are in
 [CONFIGURATION](CONFIGURATION.md).
