@@ -118,7 +118,8 @@ Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 [bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) runs
 the Bulletproof tools as one Docker Compose stack.
-[Bulletproof suite v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7)
+Bulletproof suite v1.0.7 (in preparation; the latest published release is
+[v1.0.6](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.6))
 records:
 
 - **Pinned release.** `components.lock` pins this repo at tag `context-guard--v3.10.0`, commit
