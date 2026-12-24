@@ -118,25 +118,26 @@ Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 [bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) runs
 the Bulletproof tools as one Docker Compose stack.
-[Bulletproof suite v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0),
-released 2026-11-28, records:
+[Bulletproof suite v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7)
+records:
 
-- **Pinned release.** `components.lock` pins this repo at tag `context-guard--v3.8.3`, commit
-  `fa35b396431844e7c664478f5ed9632f93fb36d5`, for the `workspace` image.
+- **Pinned release.** `components.lock` pins this repo at tag `context-guard--v3.10.0`, commit
+  `80b7a9770a61e791c0d4784003093aa6d02ef4d7`, for the `workspace` image.
 - **What goes into the image.** `build/components/context-guard.files` lists the paths copied in:
   the plugin as Claude Code loads it (hooks, scripts, `.mcp.json` and `mcp/`), with its
   README, changelog, `SECURITY.md`, licence files and the documents in `docs/`. `tests/`,
   `media/`, `docs/media/` and `.github/` are left out.
 - **How it is installed there.** In the workspace container, `bp-claude-plugins` installs
-  the six suite plugins from the image's own `bulletproof` marketplace, with no network,
+  the seven suite plugins from the image's own `bulletproof` marketplace, with no network,
   `conductor-kernel` first because conductor-dev depends on it. The managed settings
   allow no other marketplace (`strictKnownMarketplaces`).
 - **Settings there.** The suite's seed settings (`/opt/bp/claude-seed/settings.json` in the
   workspace image) point the status line at the seed copy of `scripts/statusline.sh` and
   set `CONTEXT_GUARD_STATE_DIR` to `/data/claude/context-guard/state`, so the one manual
   step in [Install](#install) is already done there.
-- **MCP server there.** The suite's managed settings set `allowedMcpServers` to an empty
-  list and `allowManagedMcpServersOnly` to `true`. That blocks this plugin's
+- **MCP server there.** The suite's managed settings allow one MCP server in
+  `allowedMcpServers`, the suite's own memory server, and set `allowManagedMcpServersOnly`
+  to `true`. That blocks this plugin's
   `context-budget` MCP server (the suite's `docs/m4-test-rules.md`), so the
   `context_budget` tool is not available there; the hooks and the status line still run.
 
