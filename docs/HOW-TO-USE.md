@@ -30,8 +30,9 @@ shown. Turn it off with `CONTEXT_GUARD_USAGE_METER=0` or
 ## Escalation warnings
 
 You do not trigger these — the `PreToolUse` hook injects them into the model's context
-(`hookSpecificOutput.additionalContext`) and shows them to you (`systemMessage`) when the
-session crosses into a higher tier. Each tier fires **once**:
+(`hookSpecificOutput.additionalContext`) when the session crosses into a higher tier. They
+are instructions for the model and are not shown on your screen; the status line shows you
+the level. Each tier fires **once**:
 
 - **L1 (≤30% to compaction)** — a nudge to optimize: delegate exploration to subagents,
   use `offset`/`limit` on Read, cap Grep with `head_limit`, summarize instead of quoting.
@@ -59,7 +60,7 @@ session. Up to 3.9 the messages named one `memory_scratch` key, `session-state`,
 sessions, so two sessions on one machine could overwrite each other's state. A save
 confirmed that way before the update is still read once after the next compaction.
 
-The messages say that the user need not be told; you see the same text as a system message.
+The messages say that the user need not be told, and they are not shown on your screen.
 
 ### How a save is recognized
 
@@ -92,7 +93,8 @@ When Claude Code compacts (auto or `/compact`):
    compaction.
 2. On the next `SessionStart` with `source=compact`, velocity samples and any pending
    de-escalation are discarded (invalid after compaction). The recovery message points at
-   the saved file, or says that nothing was saved and to continue from the summary.
+   the saved file, or says that nothing was saved and to continue from the summary. It goes to
+   the model and is not shown on your screen.
 
 Compactions inside a subagent change none of this: they neither clear the main thread's
 levels nor feed the threshold.

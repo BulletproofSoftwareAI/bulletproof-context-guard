@@ -33,7 +33,7 @@ reports prompt-cache behaviour, and escalates through four warning tiers as the 
 - **4-tier advisory escalation** (L1→L4) with a dynamic threshold learned from your real
   auto-compactions, token-based precision, 3-sample velocity tracking, and hysteresis so
   the tier can fall again when usage drops. Warnings are injected into the **model's**
-  context (`hookSpecificOutput.additionalContext`) as well as shown to you.
+  context (`hookSpecificOutput.additionalContext`); the status line shows you the level.
 - **Compaction-friendly by design** — every tier tells the model to save state and keep
   working *into* auto-compaction; nothing is refused.
 - **Cheap by design** — each level speaks once, the save is asked for at each level until it is

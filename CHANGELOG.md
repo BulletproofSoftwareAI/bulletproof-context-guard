@@ -4,6 +4,13 @@ Versions 3.2.0–3.7.0 were developed and run in the maintainer's environment an
 published here for the first time as part of 3.8.0. Every version listed below is
 included in 3.8.0.
 
+## 3.10.1 — 2026-12-27
+
+### Changed
+- The level announcements and the message after a compaction are no longer shown on your
+  screen. They are instructions for the model, which still gets each of them. The status line
+  shows the level as before.
+
 ## 3.10.0 — 2026-12-22
 
 The guard spends fewer tokens and measures against the point where the session really

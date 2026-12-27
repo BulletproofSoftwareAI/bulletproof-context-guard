@@ -101,7 +101,8 @@ grep -qi 'no state was saved' <<< "$R" && fail "good resume" "$R" || pass "resum
 sl 28; check "next cycle asks again" "$(asks "$(text)")" asks
 check "asking again leaves the resumed state where the model was sent" "$(cat "$(dir)/session-state.resume.md" 2>/dev/null)" "state of cost-cycle"
 [ -e "$(dir)/session-state.md" ] && fail "path is free" "an old file would make a new Write fail" || pass "path is free for a new Write"
-compact; grep -qi 'no state was saved' <<< "$(resume)" && pass "a cycle without a save says so" || fail "degraded resume" "not reported"
+compact; R_RAW=$(start compact); jq -e '(.hookSpecificOutput.additionalContext | test("no state was saved"; "i")) and (has("systemMessage") | not)' <<< "$R_RAW" >/dev/null 2>&1 && pass "the resume message reaches the model only" || fail "model-only resume" "$R_RAW"
+sl 28; text >/dev/null; compact; grep -qi 'no state was saved' <<< "$(resume)" && pass "a cycle without a save says so" || fail "degraded resume" "not reported"
 
 fresh cost-stale-render
 sl 18; save; compact; sl 18

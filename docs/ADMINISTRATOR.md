@@ -180,7 +180,7 @@ CI (`.github/workflows/ci.yml`) runs `bash tests/run_tests.sh` and, in warn-only
 | No tier warnings ever fire | Status-line sensor not wired. | Register `scripts/statusline.sh` as the Claude Code status line (see INSTALL). |
 | Spurious L3/L4 at high headroom | `compaction.log` poisoned by manual `/compact` samples. | Check that recent lines carry `thread=main`; inspect `compaction-skipped.log`; delete `<state dir>/compaction.log` to reset. |
 | `context_budget` returns `No active session found` | No `<state dir>/sessions/*/raw` exists yet, or the status line and MCP server see different state dirs. | Start a session with the status line wired; if you set `CONTEXT_GUARD_STATE_DIR`, export it where Claude Code starts so every component sees it. |
-| Post-compaction message says no state was saved | `session-state.md` was not written after the previous compaction. | Nothing to repair; the session continues from the summary. Check that the assistant may write to the state directory. |
+| `warnings.log` shows `trigger=resume-unsaved` | `session-state.md` was not written after the previous compaction. | Nothing to repair; the session continues from the summary. Check that the assistant may write to the state directory. |
 | Learned threshold reset after an update (pre-3.8) | State lived inside the versioned plugin directory. | Update to 3.8.0+; the first session copies the old state across. |
 
 ---

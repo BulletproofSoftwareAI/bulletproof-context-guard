@@ -69,10 +69,29 @@ rm -f "${SESSION_DIR}/level" "${SESSION_DIR}/notified"
 echo 3 > "${SESSION_DIR}/level"
 echo 3 > "${SESSION_DIR}/notified"
 OUT=$(run_warn "Read")
-if echo "$OUT" | grep -q '≤7%' && echo "$OUT" | grep -q 'systemMessage'; then
+if echo "$OUT" | grep -q '≤7%'; then
     pass "L3 announcement delivered (≤7%)"
 else
-    fail "L3 announcement" "expected ≤7% systemMessage, got: '$OUT'"
+    fail "L3 announcement" "expected ≤7%, got: '$OUT'"
+fi
+
+# ── Test 1a: no announcement is shown to the user ──
+# The texts are instructions for the model. systemMessage would print each of them
+# on the user's screen as well.
+echo ""
+echo "Test 1a: no level shows its text to the user"
+SHOWN=""
+for LVL in 1 2 3 4; do
+    echo "$LVL" > "${SESSION_DIR}/level"
+    echo "$LVL" > "${SESSION_DIR}/notified"
+    LVL_OUT=$(run_warn "Read")
+    echo "$LVL_OUT" | jq -e '(.hookSpecificOutput.additionalContext | length > 0) and (has("systemMessage") | not)' \
+        >/dev/null 2>&1 || SHOWN="${SHOWN} L${LVL}"
+done
+if [ -z "$SHOWN" ]; then
+    pass "L1-L4 reach the model only"
+else
+    fail "model-only announcement" "systemMessage present or text missing in:${SHOWN}"
 fi
 
 # ── Test 1b: the announcement actually REACHES THE MODEL (v3.2 regression) ──
@@ -162,7 +181,7 @@ rm -f "${SESSION_DIR}/notified"
 echo 4 > "${SESSION_DIR}/level"          # fresh escalation flag present
 echo 4 > "${SESSION_DIR}/notified"
 OUT=$(run_warn "Task")
-if echo "$OUT" | grep -q 'systemMessage' && echo "$OUT" | grep -q '≤3% to compaction'; then
+if echo "$OUT" | grep -q '≤3% to compaction'; then
     pass "fresh L4 flag announced on a Task call"
 else
     fail "L4 announce-before-reminder" "got: '$OUT'"

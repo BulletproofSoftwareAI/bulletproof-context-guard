@@ -101,11 +101,10 @@ fi
 # v3.1 sent them as systemMessage only, which the Claude Code hook reference
 # defines as "Display a message to the user" — the model never received the
 # resume directive, so post-compaction recovery silently did nothing.
-# systemMessage is kept so the user still sees that recovery kicked in.
+# No systemMessage: it would print these instructions on the user's screen.
 emit_resume() { # $1 = message, $2 = trigger
     cg_log "$SESSION_ID" "$SESSION_DIR" 0 "$2" "${#1}" ""
     jq -cn --arg m "$1" '{
-        systemMessage: $m,
         hookSpecificOutput: {
             hookEventName: "SessionStart",
             additionalContext: $m

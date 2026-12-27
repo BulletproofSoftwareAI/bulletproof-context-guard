@@ -10,7 +10,7 @@
 # docs/HOW-TO-USE.md has the long version.
 #
 # Every tier says keep working: compaction is the designed handoff (v3.7).
-# additionalContext reaches the model, systemMessage reaches the user (v3.2).
+# The texts are for the model (additionalContext); the user sees none of them.
 # Silent in subagents: the levels describe the main thread's window, and a
 # subagent call must not use up the main thread's one-shot announcement.
 # Fast path: no session dir or no flag file = exit without emitting a warning.
@@ -36,7 +36,6 @@ emit_warn() { # $1 = tier, $2 = trigger, $3 = message
 
     # jq rather than printf: the text carries quotes, percent signs and non-ASCII.
     jq -cn --arg m "$3" '{
-        systemMessage: $m,
         hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: $m }
     }'
 }

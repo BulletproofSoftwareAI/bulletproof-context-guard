@@ -22,7 +22,7 @@ The plugin comprises three cooperating components: a Bash hook-driven context mo
 #### Primary Core Purpose
 * **Measurement over Alarms:** Claude Code natively executes auto-compaction when context fills. `bulletproof-context-guard` acts primarily as a relative measurement instrument, enabling users to analyze token allocations across workspace activities (such as scoping tools per node or trimming MCP servers).
 * **Prompt-Cache Measurement:** Tracks prompt-cache hit ratios, mid-session cache re-primes ("breaks" exceeding a 10,000-token threshold), and the proportion of effective input cost resulting from cache writes across time-to-live (TTL) tiers.
-* **Advisory Escalation:** Injects context-awareness warnings directly into the AI model's prompt stream (`hookSpecificOutput.additionalContext`) as well as user-facing system notifications (`systemMessage`).
+* **Advisory Escalation:** Injects context-awareness warnings directly into the AI model's prompt stream (`hookSpecificOutput.additionalContext`). They are not shown on the user's screen; the status line shows the level.
 
 #### The Three Cooperating Components
 1. **Hook-Driven Context Monitor:** A status-line sensor (`scripts/statusline.sh`) and three Bash lifecycle hooks (`SessionStart`, `PreToolUse`, `PreCompact`) that monitor context telemetry, compute escalation tiers, and handle post-compaction state recovery.
