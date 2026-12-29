@@ -37,8 +37,8 @@ emit_warn() { # $1 = tier, $2 = trigger, $3 = message
     { jq -cn --arg s "$SESSION_ID" --arg t "$now" --argjson l "$1" --arg w "$2" --arg m "$MODEL_CTX" \
         '{type: "context_warning", session_id: $s, timestamp: $t, tier: $l, trigger: $w, model: $m}' \
         2>/dev/null \
-        || printf '{"type":"context_warning","session_id":"%s","timestamp":"%s","tier":%s,"trigger":"%s","model":"%s"}\n' \
-            "$SESSION_ID" "$now" "$1" "$2" "$MODEL_CTX"
+        || printf '{"type":"context_warning","session_id":"%s","timestamp":"%s","tier":%s,"trigger":"%s","model":"unknown (unknown window)"}\n' \
+            "$SESSION_ID" "$now" "$1" "$2"
     } > "${record}.$$" && mv -f "${record}.$$" "$record"
 
     # jq rather than printf: the text carries quotes, percent signs and non-ASCII.
