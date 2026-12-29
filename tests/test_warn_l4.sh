@@ -21,12 +21,7 @@ FAIL=0
 ERRORS=()
 
 cleanup() {
-    rm -rf "$SESSION_DIR"
-    rm -f "${STATE_DIR}/telemetry/${TEST_SESSION}-warning.json"
-    if [ -f "${STATE_DIR}/warnings.log" ]; then
-        grep -v "$TEST_SESSION" "${STATE_DIR}/warnings.log" > "${STATE_DIR}/warnings.log.tmp" 2>/dev/null || true
-        mv -f "${STATE_DIR}/warnings.log.tmp" "${STATE_DIR}/warnings.log"
-    fi
+    rm -rf "$STATE_DIR"   # the folder that mktemp made above
 }
 trap cleanup EXIT
 
@@ -320,6 +315,42 @@ else
 fi
 mv "${SESSION_DIR}/raw.t" "${SESSION_DIR}/raw"
 
+# ── Test 12b: the record is replaced as a whole ──
+# A `jq` in front of the real one copies the record while the next one is being made.
+cat > "${STUB}/jq" <<EOF
+#!/bin/bash
+case "\$*" in *context_warning*) cp "${RECORD}" "${STATE_DIR}/during.json" ;; esac
+exec "$(command -v jq)" "\$@"
+EOF
+chmod +x "${STUB}/jq"
+rm -f "${STUB}/cat"
+echo 2 > "${SESSION_DIR}/level"
+PATH="${STUB}:${PATH}" run_warn "Read" >/dev/null
+if [ "$(jq -r .tier "${STATE_DIR}/during.json" 2>&1) $(jq -r .tier "$RECORD" 2>&1)" = "3 2" ] \
+   && [ "$(ls "${STATE_DIR}/telemetry")" = "${TEST_SESSION}-warning.json" ]; then
+    pass "the old record stays whole until the new one is there"
+else
+    fail "record in parts" "during: '$(cat "${STATE_DIR}/during.json" 2>/dev/null)' files: $(ls "${STATE_DIR}/telemetry" | tr '\n' ' ')"
+fi
+rm -f "${STUB}/jq"
+
+# ── Test 12c: the claim of a call that was stopped does not stay for good ──
+# Its age cannot be set from here, so a `find` in front of the real one asks for young files.
+echo 2 > "${SESSION_DIR}/level.claimed.1"
+echo 3 > "${SESSION_DIR}/level"
+run_warn "Read" >/dev/null
+YOUNG=$(ls "${SESSION_DIR}" | grep -c '^level.claimed')
+printf '#!/bin/bash\nexec "%s" "${@/#+1/-2}"\n' "$(command -v find)" > "${STUB}/find"
+chmod +x "${STUB}/find"
+echo 4 > "${SESSION_DIR}/level"
+PATH="${STUB}:${PATH}" run_warn "Read" >/dev/null
+OLD=$(ls "${SESSION_DIR}" | grep -c '^level.claimed')
+if [ "$YOUNG $OLD" = "1 0" ]; then
+    pass "a young claim stays, an old one is removed"
+else
+    fail "claims left" "young: $YOUNG (want 1), old: $OLD (want 0)"
+fi
+
 # ── Test 13: without jq the hook still ends well and still writes a record ──
 echo ""
 echo "Test 13: a missing jq does not make the hook fail"
@@ -331,7 +362,8 @@ done
 echo 2 > "${STATE_DIR}/sessions/unknown/level"
 printf '{"session_id":"x"}' | PATH="$NOJQ" bash "${PLUGIN_ROOT}/hooks/warn.sh" >/dev/null 2>&1
 RC=$?
-if [ "$RC" = 0 ] && [ "$(jq -r '"\(.tier) \(.trigger)"' "${STATE_DIR}/telemetry/unknown-warning.json" 2>&1)" = "2 new-escalation" ]; then
+if [ "$RC" = 0 ] && [ "$(jq -r '"\(.tier) \(.trigger) \(.model)"' "${STATE_DIR}/telemetry/unknown-warning.json" 2>&1)" \
+     = "2 new-escalation unknown (unknown window)" ]; then
     pass "exit 0 and a readable record"
 else
     fail "missing jq" "rc=$RC record: '$(cat "${STATE_DIR}/telemetry/unknown-warning.json" 2>/dev/null)'"

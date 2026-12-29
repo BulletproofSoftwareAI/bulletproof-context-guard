@@ -31,13 +31,15 @@ emit_warn() { # $1 = tier, $2 = trigger, $3 = message
     # Structured telemetry event for downstream consumers
     mkdir -p "${STATE_DIR}/telemetry"
     # Written by jq, because a model name may hold a quote. Without jq no name was read.
-    local now
+    # Renamed into place, so that a parallel call or a reader finds a whole record.
+    local now record="${STATE_DIR}/telemetry/${SESSION_ID}-warning.json"
     now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-    jq -cn --arg s "$SESSION_ID" --arg t "$now" --argjson l "$1" --arg w "$2" --arg m "$MODEL_CTX" \
+    { jq -cn --arg s "$SESSION_ID" --arg t "$now" --argjson l "$1" --arg w "$2" --arg m "$MODEL_CTX" \
         '{type: "context_warning", session_id: $s, timestamp: $t, tier: $l, trigger: $w, model: $m}' \
-        > "${STATE_DIR}/telemetry/${SESSION_ID}-warning.json" 2>/dev/null \
-        || printf '{"type":"context_warning","session_id":"%s","timestamp":"%s","tier":%s,"trigger":"%s","model":"unknown"}\n' \
-            "$SESSION_ID" "$now" "$1" "$2" > "${STATE_DIR}/telemetry/${SESSION_ID}-warning.json"
+        2>/dev/null \
+        || printf '{"type":"context_warning","session_id":"%s","timestamp":"%s","tier":%s,"trigger":"%s","model":"%s"}\n' \
+            "$SESSION_ID" "$now" "$1" "$2" "$MODEL_CTX"
+    } > "${record}.$$" && mv -f "${record}.$$" "$record"
 
     # jq rather than printf: the text carries quotes, percent signs and non-ASCII.
     jq -cn --arg m "$3" '{
@@ -137,6 +139,8 @@ note_l4() {
 if mv "${SESSION_DIR}/level" "${SESSION_DIR}/level.claimed.$$" 2>/dev/null; then
     LEVEL=$(cat "${SESSION_DIR}/level.claimed.$$" 2>/dev/null)
     rm -f "${SESSION_DIR}/level.claimed.$$"
+    # A call that was stopped here left its claim. One made in the last minute may be in use.
+    find "$SESSION_DIR" -name 'level.claimed.*' -cmin +1 -exec rm -f {} + 2>/dev/null
     case "$LEVEL" in 1|2|3|4) ;; *) echo '{}'; exit 0 ;; esac
     load_distances
     DIST_VAR="L${LEVEL}_DIST"

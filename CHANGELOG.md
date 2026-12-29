@@ -10,7 +10,7 @@ included in 3.8.0.
 - When a second level is reached while a parallel tool call is still reading the first one,
   both are announced. One of them could be lost.
 - The record in `telemetry/<id>-warning.json` stays valid JSON when the model's name has a
-  quote or a backslash in it.
+  quote or a backslash in it, and when two calls write it at the same time.
 
 ## 3.10.1 — 2026-12-27
 
