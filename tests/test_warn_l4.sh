@@ -277,6 +277,66 @@ else
     fail "configured distances" "default distance still quoted in:${TUNED_MISS}"
 fi
 
+# ── Test 11: a level that arrives while another call reads its own is not lost ──
+# A `cat` in front of the real one writes the next level and runs a second call
+# just before the first call reads what it has claimed.
+echo ""
+echo "Test 11: two levels in quick succession are both announced"
+STUB="${STATE_DIR}/stub"
+mkdir -p "$STUB"
+cat > "${STUB}/cat" <<EOF
+#!/bin/bash
+PATH="${PATH}"
+case "\${1:-}" in */level.claimed*)
+    echo 3 > "${SESSION_DIR}/level"
+    printf '{"session_id":"${TEST_SESSION}","tool_name":"Read"}' \\
+        | bash "${PLUGIN_ROOT}/hooks/warn.sh" > "${STATE_DIR}/second.out" ;;
+esac
+exec cat "\$@"
+EOF
+chmod +x "${STUB}/cat"
+echo 2 > "${SESSION_DIR}/level"; echo 2 > "${SESSION_DIR}/notified"
+OUT=$(PATH="${STUB}:${PATH}" run_warn "Read")
+if echo "$OUT" | grep -q '≤15%' && grep -q '≤7%' "${STATE_DIR}/second.out" \
+   && ! ls "${SESSION_DIR}"/level* >/dev/null 2>&1; then
+    pass "L2 and L3 both announced, no claim left behind"
+else
+    fail "two levels" "first: '$OUT' second: '$(cat "${STATE_DIR}/second.out" 2>/dev/null)' files: $(ls "$SESSION_DIR" | tr '\n' ' ')"
+fi
+
+# ── Test 12: the telemetry record is JSON whatever the model is called ──
+echo ""
+echo "Test 12: a quote or a backslash in the model name keeps the telemetry record readable"
+RECORD="${STATE_DIR}/telemetry/${TEST_SESSION}-warning.json"
+cp "${SESSION_DIR}/raw" "${SESSION_DIR}/raw.t"
+jq '.model.display_name = "Model \"Preview\" \\ x"' "${SESSION_DIR}/raw.t" > "${SESSION_DIR}/raw"
+echo 3 > "${SESSION_DIR}/level"
+run_warn "Read" >/dev/null
+if [ "$(jq -r '[.type, .session_id, .tier, .trigger, .model] | map(tostring) | join("|")' "$RECORD" 2>&1)" \
+     = "context_warning|${TEST_SESSION}|3|new-escalation|Model \"Preview\" \\ x (500K window)" ]; then
+    pass "record parses and has the whole name"
+else
+    fail "telemetry record" "got: '$(cat "$RECORD" 2>/dev/null)'"
+fi
+mv "${SESSION_DIR}/raw.t" "${SESSION_DIR}/raw"
+
+# ── Test 13: without jq the hook still ends well and still writes a record ──
+echo ""
+echo "Test 13: a missing jq does not make the hook fail"
+NOJQ="${STATE_DIR}/nojq"
+mkdir -p "$NOJQ" "${STATE_DIR}/sessions/unknown"
+for TOOL in bash cat tr mv rm mkdir date wc dirname ls sed cp find head stat; do
+    ln -sf "$(command -v "$TOOL")" "${NOJQ}/${TOOL}"
+done
+echo 2 > "${STATE_DIR}/sessions/unknown/level"
+printf '{"session_id":"x"}' | PATH="$NOJQ" bash "${PLUGIN_ROOT}/hooks/warn.sh" >/dev/null 2>&1
+RC=$?
+if [ "$RC" = 0 ] && [ "$(jq -r '"\(.tier) \(.trigger)"' "${STATE_DIR}/telemetry/unknown-warning.json" 2>&1)" = "2 new-escalation" ]; then
+    pass "exit 0 and a readable record"
+else
+    fail "missing jq" "rc=$RC record: '$(cat "${STATE_DIR}/telemetry/unknown-warning.json" 2>/dev/null)'"
+fi
+
 echo ""
 echo "════════════════════════════════════"
 TOTAL=$((PASS + FAIL))

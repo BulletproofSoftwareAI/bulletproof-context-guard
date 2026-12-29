@@ -4,6 +4,14 @@ Versions 3.2.0–3.7.0 were developed and run in the maintainer's environment an
 published here for the first time as part of 3.8.0. Every version listed below is
 included in 3.8.0.
 
+## Unreleased
+
+### Fixed
+- When a second level is reached while a parallel tool call is still reading the first one,
+  both are announced. One of them could be lost.
+- The record in `telemetry/<id>-warning.json` stays valid JSON when the model's name has a
+  quote or a backslash in it.
+
 ## 3.10.1 — 2026-12-27
 
 ### Changed

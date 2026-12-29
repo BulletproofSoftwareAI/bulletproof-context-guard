@@ -30,9 +30,14 @@ emit_warn() { # $1 = tier, $2 = trigger, $3 = message
 
     # Structured telemetry event for downstream consumers
     mkdir -p "${STATE_DIR}/telemetry"
-    printf '{"type":"context_warning","session_id":"%s","timestamp":"%s","tier":%s,"trigger":"%s","model":"%s"}\n' \
-        "$SESSION_ID" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" "$2" "$MODEL_CTX" \
-        > "${STATE_DIR}/telemetry/${SESSION_ID}-warning.json"
+    # Written by jq, because a model name may hold a quote. Without jq no name was read.
+    local now
+    now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+    jq -cn --arg s "$SESSION_ID" --arg t "$now" --argjson l "$1" --arg w "$2" --arg m "$MODEL_CTX" \
+        '{type: "context_warning", session_id: $s, timestamp: $t, tier: $l, trigger: $w, model: $m}' \
+        > "${STATE_DIR}/telemetry/${SESSION_ID}-warning.json" 2>/dev/null \
+        || printf '{"type":"context_warning","session_id":"%s","timestamp":"%s","tier":%s,"trigger":"%s","model":"unknown"}\n' \
+            "$SESSION_ID" "$now" "$1" "$2" > "${STATE_DIR}/telemetry/${SESSION_ID}-warning.json"
 
     # jq rather than printf: the text carries quotes, percent signs and non-ASCII.
     jq -cn --arg m "$3" '{
@@ -127,10 +132,11 @@ note_l4() {
 
 # ── A. New escalation: announce once ──
 # statusline writes `level` when context climbs into a higher tier. The rename is
-# the claim: of several parallel tool calls exactly one announces.
-if mv "${SESSION_DIR}/level" "${SESSION_DIR}/level.claimed" 2>/dev/null; then
-    LEVEL=$(cat "${SESSION_DIR}/level.claimed" 2>/dev/null)
-    rm -f "${SESSION_DIR}/level.claimed"
+# the claim: of several parallel tool calls exactly one announces. Each call claims
+# under a name of its own, so a level that follows at once does not replace this one.
+if mv "${SESSION_DIR}/level" "${SESSION_DIR}/level.claimed.$$" 2>/dev/null; then
+    LEVEL=$(cat "${SESSION_DIR}/level.claimed.$$" 2>/dev/null)
+    rm -f "${SESSION_DIR}/level.claimed.$$"
     case "$LEVEL" in 1|2|3|4) ;; *) echo '{}'; exit 0 ;; esac
     load_distances
     DIST_VAR="L${LEVEL}_DIST"
