@@ -118,19 +118,20 @@ Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 [bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) runs
 the Bulletproof tools as one Docker Compose stack.
-[Bulletproof suite v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7)
+[Bulletproof suite v1.1.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.1.0)
 records:
 
-- **Pinned release.** `components.lock` pins this repo at tag `context-guard--v3.10.0`, commit
-  `80b7a9770a61e791c0d4784003093aa6d02ef4d7`, for the `workspace` image.
+- **Pinned release.** `components.lock` pins this repo at tag `context-guard--v3.10.1`, commit
+  `c7369357d0ee2306fc5e5e32fdae42c0dac410dc`, for the `workspace` image.
 - **What goes into the image.** `build/components/context-guard.files` lists the paths copied in:
   the plugin as Claude Code loads it (hooks, scripts, `.mcp.json` and `mcp/`), with its
   README, changelog, `SECURITY.md`, licence files and the documents in `docs/`. `tests/`,
   `media/`, `docs/media/` and `.github/` are left out.
 - **How it is installed there.** In the workspace container, `bp-claude-plugins` installs
   the seven suite plugins from the image's own `bulletproof` marketplace, with no network,
-  `conductor-kernel` first because conductor-dev depends on it. The managed settings
-  allow no other marketplace (`strictKnownMarketplaces`).
+  `conductor-kernel` first because conductor-dev depends on it. The managed settings allow only the
+  image's two local marketplaces (`strictKnownMarketplaces`): `bulletproof`, and
+  `bulletproof-policy`, which supplies the managed `recheck` plugin.
 - **Settings there.** The suite's seed settings (`/opt/bp/claude-seed/settings.json` in the
   workspace image) point the status line at the seed copy of `scripts/statusline.sh` and
   set `CONTEXT_GUARD_STATE_DIR` to `/data/claude/context-guard/state`, so the one manual
