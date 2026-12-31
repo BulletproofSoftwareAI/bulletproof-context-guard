@@ -6,6 +6,10 @@ included in 3.8.0.
 
 ## Unreleased
 
+### Changed
+
+- **New overview picture, briefing and slide deck.** They describe 3.10.1 (before: 3.8.3). The video is still the one for 3.8.3.
+
 ### Fixed
 - When a second level is reached while a parallel tool call is still reading the first one,
   both are announced. One of them could be lost.

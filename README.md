@@ -5,8 +5,8 @@
 ![bulletproof-context-guard — overview](docs/media/infographic.png)
 
 See [`docs/`](docs/) for full documentation and [`media/`](media/) for the generated
-overview deck, video, and briefing. The infographic above and the `media/` assets describe 3.8.3
-as shipped in Bulletproof suite v1.0.0 (2026-11-28).
+overview deck, video, and briefing. The infographic above, the deck and the briefing describe 3.10.1;
+the video is an older one and describes 3.8.3.
 
 `context-guard` answers a question most tooling cannot: *what is consuming this session's
 context?* Its MCP server breaks current usage into compartments — system prompt,
